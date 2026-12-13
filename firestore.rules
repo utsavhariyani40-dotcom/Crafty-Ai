@@ -26,12 +26,39 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email == 'hariyaniutsav213@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidCustomRule(data) {
       return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
              data.question is string && data.question.size() >= 1 && data.question.size() <= 300 &&
              data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 2000 &&
              data.matchMode is string && data.matchMode in ['EXACT', 'CONTAINS', 'SMART'] &&
              data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGlobalCustomRule(data) {
+      return data.authorUid is string && data.authorUid.size() > 0 && data.authorUid.size() <= 128 &&
+             data.question is string && data.question.size() >= 1 && data.question.size() <= 300 &&
+             data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 2000 &&
+             data.matchMode is string && data.matchMode in ['EXACT', 'CONTAINS', 'SMART'] &&
+             data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminSecurity(data) {
+      return data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128 &&
+             data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 256 &&
+             data.iterations is int && data.iterations >= 100000 && data.iterations <= 500000 &&
+             data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -43,6 +70,50 @@ service cloud.firestore {
              data.source is string && data.source in ['USER', 'RULE', 'AI'] &&
              (!('matchedQuestion' in data) || (data.matchedQuestion is string && data.matchedQuestion.size() >= 1 && data.matchedQuestion.size() <= 300)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // Global Q&A rules: readable by all app users, writable ONLY by verified Admin.
+    match /global_custom_rules/{ruleId} {
+      allow get: if isValidId(ruleId);
+      allow list: if true;
+
+      allow create: if isAdmin() &&
+                       isValidId(ruleId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['authorUid', 'question', 'answer', 'matchMode', 'enabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorUid', 'question', 'answer', 'matchMode', 'enabled', 'createdAt', 'updatedAt']) &&
+                       isValidGlobalCustomRule(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(ruleId) &&
+                       isValidGlobalCustomRule(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['question', 'answer', 'matchMode', 'enabled', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(ruleId);
+    }
+
+    // Admin security verifier document: strictly restricted to verified Admin.
+    match /app_config/{docId} {
+      allow get: if isAdmin() && docId == 'admin_security';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       docId == 'admin_security' &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['salt', 'passwordHash', 'iterations', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['salt', 'passwordHash', 'iterations', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       isValidAdminSecurity(incoming());
+
+      allow update: if isAdmin() &&
+                       docId == 'admin_security' &&
+                       incoming().updatedBy == request.auth.uid &&
+                       isValidAdminSecurity(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['salt', 'passwordHash', 'iterations', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
     }
 
     match /users/{userId}/custom_rules/{ruleId} {

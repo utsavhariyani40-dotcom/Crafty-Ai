@@ -170,16 +170,16 @@ fun ChatScreen(
                     )
                     Text(
                         text = if (activeRulesCount == 0) {
-                            "No custom Q&As yet — tap to teach Crafty"
+                            "No global Q&As yet — Admin can add rules"
                         } else {
-                            "$activeRulesCount Custom Q&A ${if (activeRulesCount == 1) "rule" else "rules"} active"
+                            "$activeRulesCount Global Q&A ${if (activeRulesCount == 1) "rule" else "rules"} active"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = "Manage",
+                    text = "Admin",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -494,7 +494,7 @@ private fun CraftyEmptyChatState(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Add your first Custom Q&A rule")
+                Text("Admin Custom Q&A")
             }
         }
     }

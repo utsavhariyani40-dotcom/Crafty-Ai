@@ -21,11 +21,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.CraftyAiEngine
+import com.example.auth.AdminSecurityManager
 import com.example.auth.AuthScreen
 import com.example.auth.CraftySession
 import com.example.auth.SessionPreferences
 import com.example.auth.authStateFlow
 import com.example.data.CraftyRepository
+import com.example.data.GlobalCustomRulesRepository
 import com.example.data.local.CraftyLocalDatabase
 import com.example.data.local.LocalCraftyRepository
 import com.example.firebase.configureAppCheck
@@ -103,23 +105,43 @@ fun AppContent() {
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
+                        val hasFirebase = FirebaseApp.getApps(app).isNotEmpty()
+                        val firestoreDb = if (hasFirebase) {
+                            FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                        } else {
+                            null
+                        }
+                        val firebaseAuth = if (hasFirebase) Firebase.auth else null
+                        val localDao = CraftyLocalDatabase.getInstance(app).localCraftyDao()
+                        val globalRulesRepo = GlobalCustomRulesRepository(
+                            db = firestoreDb,
+                            auth = firebaseAuth,
+                            cacheDao = localDao
+                        )
+                        val adminSecurity = AdminSecurityManager(
+                            context = app,
+                            db = firestoreDb,
+                            auth = firebaseAuth
+                        )
                         when (activeSession) {
                             is CraftySession.GoogleAccount -> {
-                                val databaseId = app.getString(R.string.firestore_database_id)
-                                val db = FirebaseFirestore.getInstance(databaseId)
+                                val db = checkNotNull(firestoreDb)
                                 CraftyViewModel(
                                     repository = CraftyRepository(db = db),
+                                    globalRulesRepository = globalRulesRepo,
+                                    adminSecurityManager = adminSecurity,
                                     aiEngine = CraftyAiEngine(),
                                     sessionId = activeSession.uid
                                 )
                             }
                             is CraftySession.Username, CraftySession.Guest -> {
-                                val dao = CraftyLocalDatabase.getInstance(app).localCraftyDao()
                                 CraftyViewModel(
                                     repository = LocalCraftyRepository(
-                                        dao = dao,
+                                        dao = localDao,
                                         profileKey = activeSession.profileKey
                                     ),
+                                    globalRulesRepository = globalRulesRepo,
+                                    adminSecurityManager = adminSecurity,
                                     aiEngine = CraftyAiEngine(),
                                     sessionId = activeSession.profileKey
                                 )

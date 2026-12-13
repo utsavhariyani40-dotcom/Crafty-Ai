@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import com.example.data.ChatMessage
 import com.example.data.CraftyDataSource
 import com.example.data.CustomRule
@@ -53,6 +54,20 @@ interface LocalCraftyDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRule(rule: LocalCustomRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRules(rules: List<LocalCustomRuleEntity>)
+
+    @Query("DELETE FROM local_custom_rules WHERE profileKey = :profileKey")
+    suspend fun deleteAllRulesForProfile(profileKey: String)
+
+    @Transaction
+    suspend fun replaceRulesForProfile(profileKey: String, rules: List<LocalCustomRuleEntity>) {
+        deleteAllRulesForProfile(profileKey)
+        if (rules.isNotEmpty()) {
+            insertRules(rules)
+        }
+    }
 
     @Query(
         "UPDATE local_custom_rules SET question = :question, answer = :answer, " +

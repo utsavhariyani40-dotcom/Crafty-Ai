@@ -18,15 +18,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.QuestionAnswer
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,9 +65,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AdminLockState
 import com.example.data.CustomRule
 import com.example.data.RuleMatchMode
 import com.example.data.UiState
@@ -65,7 +81,18 @@ import com.example.data.UiState
 @Composable
 fun CustomRulesScreen(
     rulesState: UiState<List<CustomRule>>,
+    adminLockState: AdminLockState,
+    isVerifyingAdmin: Boolean,
+    adminAuthError: String?,
     isSavingRule: Boolean,
+    onUnlockWithPassword: (String) -> Unit,
+    onSetupPassword: (String, String) -> Unit,
+    onChangePassword: (current: String, newPass: String, confirm: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onLockAdmin: () -> Unit,
+    onAdminSignInClick: () -> Unit,
+    onSwitchAdminAccountClick: () -> Unit,
+    onRetryAdminCheck: () -> Unit,
+    onClearAdminError: () -> Unit,
     onSaveRule: (
         editingId: String?,
         question: String,
@@ -78,6 +105,22 @@ fun CustomRulesScreen(
     onDeleteRule: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (adminLockState !is AdminLockState.Unlocked) {
+        AdminLockGate(
+            lockState = adminLockState,
+            isVerifying = isVerifyingAdmin,
+            errorMessage = adminAuthError,
+            onUnlockWithPassword = onUnlockWithPassword,
+            onSetupPassword = onSetupPassword,
+            onAdminSignInClick = onAdminSignInClick,
+            onSwitchAdminAccountClick = onSwitchAdminAccountClick,
+            onRetryAdminCheck = onRetryAdminCheck,
+            onClearError = onClearAdminError,
+            modifier = modifier.fillMaxSize()
+        )
+        return
+    }
+
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var editingRuleId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -86,6 +129,7 @@ fun CustomRulesScreen(
     var draftMatchMode by rememberSaveable { mutableStateOf(RuleMatchMode.SMART) }
     var draftEnabled by rememberSaveable { mutableStateOf(true) }
     var pendingDeleteRule by remember { mutableStateOf<CustomRule?>(null) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
 
     fun openAddDialog(prefillQuestion: String = "", prefillAnswer: String = "") {
         editingRuleId = null
@@ -130,7 +174,7 @@ fun CustomRulesScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp)) {
                             Text(
-                                text = "Couldn't load Custom Q&As",
+                                text = "Couldn't load Global Custom Q&As",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -160,11 +204,26 @@ fun CustomRulesScreen(
                 }
 
                 if (allRules.isEmpty()) {
-                    EmptyRulesState(
-                        onAddCustomRule = { openAddDialog() },
-                        onUseAdminTemplate = { openAddDialog(prefillQuestion = "Who is admin", prefillAnswer = "") },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        AdminUnlockedBanner(
+                            isCloudSynced = adminLockState.isCloudSynced,
+                            onLock = onLockAdmin,
+                            onChangePassword = {
+                                onClearAdminError()
+                                showChangePasswordDialog = true
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                        EmptyRulesState(
+                            onAddCustomRule = { openAddDialog() },
+                            onUseAdminTemplate = {
+                                openAddDialog(prefillQuestion = "Who is admin", prefillAnswer = "")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(
@@ -176,10 +235,22 @@ fun CustomRulesScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        item(key = "admin_unlocked_banner") {
+                            AdminUnlockedBanner(
+                                isCloudSynced = adminLockState.isCloudSynced,
+                                onLock = onLockAdmin,
+                                onChangePassword = {
+                                    onClearAdminError()
+                                    showChangePasswordDialog = true
+                                }
+                            )
+                        }
+
                         item(key = "summary_header") {
                             RulesSummaryBanner(
                                 totalCount = allRules.size,
-                                activeCount = allRules.count { it.enabled }
+                                activeCount = allRules.count { it.enabled },
+                                isCloudSynced = adminLockState.isCloudSynced
                             )
                         }
 
@@ -187,7 +258,7 @@ fun CustomRulesScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Search custom questions or answers…") },
+                                placeholder = { Text("Search global questions or answers…") },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Search, contentDescription = null)
                                 },
@@ -280,13 +351,33 @@ fun CustomRulesScreen(
         )
     }
 
+    if (showChangePasswordDialog) {
+        ChangeAdminPasswordDialog(
+            isSaving = isVerifyingAdmin,
+            errorMessage = adminAuthError,
+            onDismiss = {
+                if (!isVerifyingAdmin) {
+                    onClearAdminError()
+                    showChangePasswordDialog = false
+                }
+            },
+            onConfirm = { current, newPass, confirm ->
+                onChangePassword(current, newPass, confirm) { success ->
+                    if (success) {
+                        showChangePasswordDialog = false
+                    }
+                }
+            }
+        )
+    }
+
     val toDelete = pendingDeleteRule
     if (toDelete != null) {
         AlertDialog(
             onDismissRequest = { pendingDeleteRule = null },
-            title = { Text("Delete Custom Q&A?") },
+            title = { Text("Delete Global Q&A?") },
             text = {
-                Text("Crafty will stop using \"${toDelete.question}\" and reply with normal AI instead.")
+                Text("This will remove \"${toDelete.question}\" for all users.")
             },
             confirmButton = {
                 Button(
@@ -308,9 +399,462 @@ fun CustomRulesScreen(
 }
 
 @Composable
+private fun AdminLockGate(
+    lockState: AdminLockState,
+    isVerifying: Boolean,
+    errorMessage: String?,
+    onUnlockWithPassword: (String) -> Unit,
+    onSetupPassword: (String, String) -> Unit,
+    onAdminSignInClick: () -> Unit,
+    onSwitchAdminAccountClick: () -> Unit,
+    onRetryAdminCheck: () -> Unit,
+    onClearError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer
+            ),
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = when (lockState) {
+                                is AdminLockState.NeedsInitialSetup -> Icons.Rounded.AdminPanelSettings
+                                else -> Icons.Rounded.Lock
+                            },
+                            contentDescription = "Admin lock",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = when (lockState) {
+                        is AdminLockState.NeedsInitialSetup -> "Set Admin Password"
+                        else -> "Admin Only — Custom Q&A"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "Only the admin can add, edit, or delete Custom Q&A rules. Changes sync globally for everyone using the app.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                when (lockState) {
+                    is AdminLockState.Checking -> {
+                        CircularProgressIndicator(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = "Checking admin access…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    is AdminLockState.RequiresAdminSignIn -> {
+                        Text(
+                            text = "Sign in with the administrator Google account to verify ownership, then enter your password.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = onAdminSignInClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_google_signin_button")
+                        ) {
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Sign in as Admin (Google)")
+                        }
+                    }
+
+                    is AdminLockState.WrongAccount -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Signed in as ${lockState.currentEmail.ifBlank { "another account" }}. Switch to the administrator Google account to manage global Q&A rules.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSwitchAdminAccountClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Sign out & Switch Account")
+                        }
+                    }
+
+                    is AdminLockState.NeedsInitialSetup -> {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                onClearError()
+                            },
+                            label = { Text("Admin Password") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_setup_password_input")
+                        )
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = {
+                                confirmPassword = it
+                                onClearError()
+                            },
+                            label = { Text("Confirm Password") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (!isVerifying) onSetupPassword(password, confirmPassword)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_setup_confirm_input")
+                        )
+                        Button(
+                            onClick = { onSetupPassword(password, confirmPassword) },
+                            enabled = password.isNotEmpty() && confirmPassword.isNotEmpty() && !isVerifying,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_setup_submit_button")
+                        ) {
+                            if (isVerifying) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Text("Set Password & Unlock")
+                            }
+                        }
+                    }
+
+                    is AdminLockState.Locked -> {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                onClearError()
+                            },
+                            label = { Text("Enter Admin Password") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (!isVerifying && password.isNotEmpty()) {
+                                        onUnlockWithPassword(password)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_password_input")
+                        )
+                        Button(
+                            onClick = { onUnlockWithPassword(password) },
+                            enabled = password.isNotEmpty() && !isVerifying,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_unlock_button")
+                        ) {
+                            if (isVerifying) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Unlock Admin")
+                            }
+                        }
+                    }
+
+                    is AdminLockState.Error -> {
+                        Text(
+                            text = lockState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(
+                            onClick = onRetryAdminCheck,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Retry")
+                        }
+                    }
+
+                    is AdminLockState.Unlocked -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminUnlockedBanner(
+    isCloudSynced: Boolean,
+    onLock: () -> Unit,
+    onChangePassword: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AdminPanelSettings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "Admin Unlocked",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isCloudSynced) {
+                            "Global sync active for all APK users"
+                        } else {
+                            "Local device mode (offline build)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onChangePassword,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = "Change admin password",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = onLock,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("lock_admin_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Lock admin mode",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangeAdminPasswordDialog(
+    isSaving: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (current: String, newPass: String, confirm: String) -> Unit
+) {
+    var current by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change Admin Password") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                OutlinedTextField(
+                    value = current,
+                    onValueChange = { current = it },
+                    label = { Text("Current Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newPass,
+                    onValueChange = { newPass = it },
+                    label = { Text("New Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text("Confirm New Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(current, newPass, confirm) },
+                enabled = current.isNotEmpty() && newPass.isNotEmpty() && confirm.isNotEmpty() && !isSaving
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Update")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 private fun RulesSummaryBanner(
     totalCount: Int,
-    activeCount: Int
+    activeCount: Int,
+    isCloudSynced: Boolean
 ) {
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
@@ -335,12 +879,16 @@ private fun RulesSummaryBanner(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "$activeCount of $totalCount rules active",
+                    text = "$activeCount of $totalCount global rules active",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Crafty checks these first before answering with general AI.",
+                    text = if (isCloudSynced) {
+                        "Every user gets these answers automatically before AI fallback."
+                    } else {
+                        "Active rules checked before general AI."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -511,7 +1059,7 @@ private fun EmptyRulesState(
             Spacer(modifier = Modifier.height(18.dp))
 
             Text(
-                text = "Teach Crafty Custom Answers",
+                text = "Set Global Custom Q&As",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -519,7 +1067,7 @@ private fun EmptyRulesState(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Add your own Question & Answer pairs—for example, \"Who is admin\" → your name. For everything else, Crafty answers with AI.",
+                text = "Add Question & Answer pairs here (e.g. \"Who is admin\"). Every user who installs the app receives these exact answers automatically.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

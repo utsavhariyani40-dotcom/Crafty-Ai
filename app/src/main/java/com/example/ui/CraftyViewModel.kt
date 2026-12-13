@@ -4,9 +4,12 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.CraftyAiEngine
+import com.example.auth.AdminSecurityManager
+import com.example.data.AdminLockState
 import com.example.data.ChatMessage
 import com.example.data.CraftyDataSource
 import com.example.data.CustomRule
+import com.example.data.GlobalCustomRulesRepository
 import com.example.data.MessageRole
 import com.example.data.MessageSource
 import com.example.data.RuleMatchMode
@@ -29,12 +32,14 @@ private const val STOP_TIMEOUT_MILLIS = 5000L
 
 class CraftyViewModel(
     private val repository: CraftyDataSource,
+    private val globalRulesRepository: GlobalCustomRulesRepository,
+    private val adminSecurityManager: AdminSecurityManager,
     private val aiEngine: CraftyAiEngine,
     private val sessionId: String
 ) : ViewModel() {
 
     val customRulesState: StateFlow<UiState<List<CustomRule>>> =
-        repository.observeCustomRules(sessionId)
+        globalRulesRepository.observeGlobalRules()
             .map<List<CustomRule>, UiState<List<CustomRule>>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -42,7 +47,7 @@ class CraftyViewModel(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing custom rules", rootError)
+                Log.w(TAG, "Error observing global custom rules", rootError)
                 emit(UiState.Error(rootError.localizedMessage ?: "Failed to load custom Q&A rules"))
             }
             .stateIn(
@@ -69,6 +74,15 @@ class CraftyViewModel(
                 initialValue = UiState.Loading
             )
 
+    private val _adminLockState = MutableStateFlow<AdminLockState>(AdminLockState.Checking)
+    val adminLockState: StateFlow<AdminLockState> = _adminLockState.asStateFlow()
+
+    private val _isVerifyingAdmin = MutableStateFlow(false)
+    val isVerifyingAdmin: StateFlow<Boolean> = _isVerifyingAdmin.asStateFlow()
+
+    private val _adminAuthError = MutableStateFlow<String?>(null)
+    val adminAuthError: StateFlow<String?> = _adminAuthError.asStateFlow()
+
     private val _streamingReply = MutableStateFlow<String?>(null)
     val streamingReply: StateFlow<String?> = _streamingReply.asStateFlow()
 
@@ -86,6 +100,120 @@ class CraftyViewModel(
 
     private var lastFailedPrompt: String? = null
     private var generationJob: Job? = null
+
+    init {
+        refreshAdminState()
+    }
+
+    fun refreshAdminState() {
+        val current = _adminLockState.value
+        if (current is AdminLockState.Unlocked) {
+            if (!adminSecurityManager.isCloudConfigured || adminSecurityManager.isSignedInAsAdmin()) {
+                return
+            }
+        }
+        viewModelScope.launch {
+            _adminAuthError.value = null
+            _adminLockState.value = AdminLockState.Checking
+            _adminLockState.value = adminSecurityManager.evaluateLockState()
+        }
+    }
+
+    fun clearAdminError() {
+        _adminAuthError.value = null
+    }
+
+    fun setupAdminPassword(password: String, confirmPassword: String) {
+        if (_isVerifyingAdmin.value) return
+        if (password.length < 4) {
+            _adminAuthError.value = "Password must be at least 4 characters."
+            return
+        }
+        if (password != confirmPassword) {
+            _adminAuthError.value = "Passwords do not match."
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingAdmin.value = true
+            _adminAuthError.value = null
+            val result = adminSecurityManager.setupInitialPassword(password)
+            _isVerifyingAdmin.value = false
+            if (result.isSuccess) {
+                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudConfigured)
+                _statusMessage.value = "Admin password set and unlocked"
+            } else {
+                _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Could not save admin password."
+                refreshAdminState()
+            }
+        }
+    }
+
+    fun unlockAdmin(password: String) {
+        if (_isVerifyingAdmin.value) return
+        if (password.isEmpty()) {
+            _adminAuthError.value = "Enter the admin password."
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingAdmin.value = true
+            _adminAuthError.value = null
+            val result = adminSecurityManager.verifyPassword(password)
+            _isVerifyingAdmin.value = false
+            if (result.isSuccess) {
+                if (result.getOrDefault(false)) {
+                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudConfigured)
+                    _statusMessage.value = "Admin mode unlocked"
+                } else {
+                    _adminAuthError.value = "Incorrect admin password."
+                }
+            } else {
+                _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Failed to verify password."
+            }
+        }
+    }
+
+    fun changeAdminPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        onComplete: (Boolean) -> Unit
+    ) {
+        if (_isVerifyingAdmin.value) return
+        if (newPassword.length < 4) {
+            _adminAuthError.value = "New password must be at least 4 characters."
+            onComplete(false)
+            return
+        }
+        if (newPassword != confirmPassword) {
+            _adminAuthError.value = "New passwords do not match."
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingAdmin.value = true
+            _adminAuthError.value = null
+            val result = adminSecurityManager.changePassword(currentPassword, newPassword)
+            _isVerifyingAdmin.value = false
+            if (result.isSuccess) {
+                _statusMessage.value = "Admin password updated"
+                onComplete(true)
+            } else {
+                _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Could not update password."
+                onComplete(false)
+            }
+        }
+    }
+
+    fun lockAdmin() {
+        viewModelScope.launch {
+            _adminAuthError.value = null
+            _adminLockState.value = adminSecurityManager.evaluateLockState()
+            _statusMessage.value = "Admin mode locked"
+        }
+    }
 
     fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
@@ -139,7 +267,7 @@ class CraftyViewModel(
                 )
                 if (replyText.isBlank()) {
                     lastFailedPrompt = prompt
-                    _aiError.value = "Crafty returned an empty response. Please try again."
+                    _aiError.value = "Returned an empty response. Please try again."
                 } else {
                     val matchedSmartRule = rules.firstOrNull { rule ->
                         rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
@@ -156,15 +284,15 @@ class CraftyViewModel(
                     }
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Crafty AI request timed out", e)
+                Log.e(TAG, "AI request timed out", e)
                 lastFailedPrompt = prompt
-                _aiError.value = "Crafty took too long to respond. Tap retry to try again."
+                _aiError.value = "Response took too long. Tap retry to try again."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Crafty AI generation failed", e)
+                Log.e(TAG, "AI generation failed", e)
                 lastFailedPrompt = prompt
-                _aiError.value = e.localizedMessage ?: "Crafty AI failed to respond."
+                _aiError.value = e.localizedMessage ?: "AI failed to respond."
             } finally {
                 _streamingReply.value = null
                 _isGenerating.value = false
@@ -190,7 +318,7 @@ class CraftyViewModel(
                     onChunk = { accumulated -> _streamingReply.value = accumulated }
                 )
                 if (replyText.isBlank()) {
-                    _aiError.value = "Crafty returned an empty response."
+                    _aiError.value = "Returned an empty response."
                 } else {
                     lastFailedPrompt = null
                     val matchedSmartRule = rules.firstOrNull { rule ->
@@ -204,13 +332,13 @@ class CraftyViewModel(
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Crafty AI retry timed out", e)
+                Log.e(TAG, "AI retry timed out", e)
                 _aiError.value = "Request timed out again. Check your connection and retry."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Crafty AI retry failed", e)
-                _aiError.value = e.localizedMessage ?: "Crafty AI failed to respond."
+                Log.e(TAG, "AI retry failed", e)
+                _aiError.value = e.localizedMessage ?: "AI failed to respond."
             } finally {
                 _streamingReply.value = null
                 _isGenerating.value = false
@@ -230,20 +358,25 @@ class CraftyViewModel(
         enabled: Boolean,
         onComplete: (Boolean) -> Unit
     ) {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            onComplete(false)
+            return
+        }
         if (_isSavingRule.value) return
         viewModelScope.launch {
             _isSavingRule.value = true
             val result = if (editingRuleId.isNullOrBlank()) {
-                repository.addCustomRule(question, answer, matchMode, enabled)
+                globalRulesRepository.addGlobalRule(question, answer, matchMode, enabled)
             } else {
-                repository.updateCustomRule(editingRuleId, question, answer, matchMode, enabled)
+                globalRulesRepository.updateGlobalRule(editingRuleId, question, answer, matchMode, enabled)
             }
             _isSavingRule.value = false
             if (result.isSuccess) {
                 _statusMessage.value = if (editingRuleId.isNullOrBlank()) {
-                    "Custom Q&A added to Crafty"
+                    "Global Q&A added for all users"
                 } else {
-                    "Custom Q&A updated"
+                    "Global Q&A updated for all users"
                 }
                 onComplete(true)
             } else {
@@ -255,8 +388,12 @@ class CraftyViewModel(
     }
 
     fun toggleRule(ruleId: String, enabled: Boolean) {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            return
+        }
         viewModelScope.launch {
-            val result = repository.toggleCustomRule(ruleId, enabled)
+            val result = globalRulesRepository.toggleGlobalRule(ruleId, enabled)
             if (result.isFailure) {
                 _statusMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Could not update rule status"
@@ -265,10 +402,14 @@ class CraftyViewModel(
     }
 
     fun deleteRule(ruleId: String) {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            return
+        }
         viewModelScope.launch {
-            val result = repository.deleteCustomRule(ruleId)
+            val result = globalRulesRepository.deleteGlobalRule(ruleId)
             if (result.isSuccess) {
-                _statusMessage.value = "Custom Q&A deleted"
+                _statusMessage.value = "Global Q&A deleted"
             } else {
                 _statusMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Failed to delete rule"

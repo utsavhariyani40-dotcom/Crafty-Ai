@@ -94,6 +94,9 @@ fun CraftyApp(
 
     val rulesState by viewModel.customRulesState.collectAsStateWithLifecycle()
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
+    val adminLockState by viewModel.adminLockState.collectAsStateWithLifecycle()
+    val isVerifyingAdmin by viewModel.isVerifyingAdmin.collectAsStateWithLifecycle()
+    val adminAuthError by viewModel.adminAuthError.collectAsStateWithLifecycle()
     val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
@@ -105,6 +108,12 @@ fun CraftyApp(
     var showAccountMenu by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(selectedTab, session.profileKey) {
+        if (selectedTab == CraftyTab.RULES) {
+            viewModel.refreshAdminState()
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         val msg = statusMessage
@@ -396,7 +405,40 @@ fun CraftyApp(
                     CraftyTab.RULES -> {
                         CustomRulesScreen(
                             rulesState = rulesState,
+                            adminLockState = adminLockState,
+                            isVerifyingAdmin = isVerifyingAdmin,
+                            adminAuthError = adminAuthError,
                             isSavingRule = isSavingRule,
+                            onUnlockWithPassword = viewModel::unlockAdmin,
+                            onSetupPassword = viewModel::setupAdminPassword,
+                            onChangePassword = viewModel::changeAdminPassword,
+                            onLockAdmin = viewModel::lockAdmin,
+                            onAdminSignInClick = {
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        viewModel.refreshAdminState()
+                                    },
+                                    onAuthError = { msg ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(msg)
+                                        }
+                                    },
+                                    scope = scope
+                                )
+                            },
+                            onSwitchAdminAccountClick = {
+                                signOut(
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onSignOutComplete = {
+                                        viewModel.refreshAdminState()
+                                    }
+                                )
+                            },
+                            onRetryAdminCheck = viewModel::refreshAdminState,
+                            onClearAdminError = viewModel::clearAdminError,
                             onSaveRule = viewModel::saveRule,
                             onToggleRule = viewModel::toggleRule,
                             onDeleteRule = viewModel::deleteRule,

@@ -52,6 +52,7 @@ enum class MessageSource {
 data class CustomRule(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val authorUid: String = "",
     val question: String = "",
     val answer: String = "",
     val matchMode: String = RuleMatchMode.SMART.name,
@@ -61,6 +62,18 @@ data class CustomRule(
 ) {
     fun parsedMatchMode(): RuleMatchMode = RuleMatchMode.fromRaw(matchMode)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class AdminSecurityConfig(
+    @DocumentId val id: String = "",
+    val salt: String = "",
+    val passwordHash: String = "",
+    val iterations: Int = 120_000,
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -75,6 +88,16 @@ data class ChatMessage(
 ) {
     fun parsedRole(): MessageRole = MessageRole.fromRaw(role)
     fun parsedSource(): MessageSource = MessageSource.fromRaw(source)
+}
+
+sealed interface AdminLockState {
+    data object Checking : AdminLockState
+    data object RequiresAdminSignIn : AdminLockState
+    data class WrongAccount(val currentEmail: String) : AdminLockState
+    data object NeedsInitialSetup : AdminLockState
+    data object Locked : AdminLockState
+    data class Unlocked(val isCloudSynced: Boolean) : AdminLockState
+    data class Error(val message: String) : AdminLockState
 }
 
 sealed interface UiState<out T> {

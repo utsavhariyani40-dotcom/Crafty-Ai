@@ -39,6 +39,79 @@
       },
       "required": ["userId", "question", "answer", "matchMode", "enabled", "createdAt", "updatedAt"]
     },
+    "GlobalCustomRule": {
+      "title": "GlobalCustomRule",
+      "description": "A global custom Q&A rule managed by the administrator and applied for all app users.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "description": "Authenticated admin UID that created this global rule."
+        },
+        "question": {
+          "type": "string",
+          "description": "Trigger question or phrase defined by the admin."
+        },
+        "answer": {
+          "type": "string",
+          "description": "Exact custom answer returned to all users when matched."
+        },
+        "matchMode": {
+          "type": "string",
+          "enum": ["EXACT", "CONTAINS", "SMART"],
+          "description": "How Crafty matches prompts to this rule."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this global rule is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["authorUid", "question", "answer", "matchMode", "enabled", "createdAt", "updatedAt"]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "Salted PBKDF2-SHA256 admin passcode verifier readable and writable only by verified admin.",
+      "type": "object",
+      "properties": {
+        "salt": {
+          "type": "string",
+          "description": "Base64-encoded random salt."
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "Base64-encoded PBKDF2-SHA256 digest."
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Authenticated admin UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when initialized (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["salt", "passwordHash", "iterations", "updatedBy", "createdAt", "updatedAt"]
+    },
     "ChatMessage": {
       "title": "ChatMessage",
       "description": "A single message in the user's conversation with Crafty AI.",
@@ -76,6 +149,14 @@
     }
   },
   "firestore": {
+    "/global_custom_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/GlobalCustomRule" },
+      "description": "Global admin-managed custom Q&A rules shared across all app users."
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "Admin-only security configuration document (admin_security)."
+    },
     "/users/{userId}/custom_rules/{ruleId}": {
       "schema": { "$ref": "#/entities/CustomRule" },
       "description": "Per-user custom Q&A rules for Crafty."
