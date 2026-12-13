@@ -30,6 +30,18 @@ private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val STREAM_EMIT_INTERVAL_MS = 50L
 
+const val BUILTIN_CREATOR_AUTHOR = "__builtin__"
+const val BUILTIN_CREATOR_ANSWER = "Utsav Hariyani M."
+
+val BUILTIN_CREATOR_RULE = CustomRule(
+    id = "__builtin_creator_rule__",
+    authorUid = BUILTIN_CREATOR_AUTHOR,
+    question = "Who is Admin, AI Producer, Maker, Finder, or Leader?",
+    answer = BUILTIN_CREATOR_ANSWER,
+    matchMode = RuleMatchMode.SMART.name,
+    enabled = true
+)
+
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
 private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
@@ -46,6 +58,24 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 private val PUNCTUATION_STRIP_REGEX = Regex("[?!.,।\"'`~:;]+")
 private val WHITESPACE_REGEX = Regex("\\s+")
+
+private val CREATOR_ROLE_TOKENS = setOf(
+    "admin", "producer", "maker", "finder", "founder", "leader",
+    "creator", "developer", "owner", "author", "inventor",
+    "banavnar", "banavyu", "banavi", "malik", "nirmata", "niyojak",
+    "એડમિન", "બનાવનાર", "માલિક", "સ્થાપક", "લીડર", "નિર્માતા"
+)
+
+private val SELF_SUBJECT_TOKENS = setOf(
+    "ai", "app", "crafty", "hariyani", "utsav", "bot", "assistant",
+    "this", "aa", "tame", "tamne", "tamaru", "tamaro", "your", "you",
+    "તમે", "તમને", "તમારું", "તમારો", "આ", "એપ", "એઆઈ"
+)
+
+private val QUESTION_TOKENS = setOf(
+    "who", "kon", "kaun", "kone", "name", "naam", "tell", "batao", "kaho", "what",
+    "કૌન", "કોણ", "કોને", "નામ"
+)
 
 class CraftyAiEngine {
 
@@ -71,7 +101,7 @@ class CraftyAiEngine {
         )
 
     private fun resolveModels(rules: List<CustomRule>): Pair<GenerativeModel, GenerativeModel> {
-        val activeRules = rules.filter { it.enabled }
+        val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
         val signature = activeRules.joinToString("|") {
             "${it.id}:${it.question}:${it.answer}:${it.matchMode}"
         }
@@ -93,10 +123,12 @@ class CraftyAiEngine {
         val normalizedInput = normalizeForMatch(userInput)
         if (normalizedInput.isEmpty()) return null
 
-        val enabledRules = rules.filter { it.enabled }
+        val enabledUserRules = rules.filter {
+            it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR
+        }
 
-        // 1. Exact normalized match (EXACT and SMART rules) for instant zero-latency reply
-        val exactMatch = enabledRules.firstOrNull { rule ->
+        // 1. Exact normalized match (EXACT and SMART admin rules) for instant zero-latency reply
+        val exactMatch = enabledUserRules.firstOrNull { rule ->
             val mode = rule.parsedMatchMode()
             (mode == RuleMatchMode.EXACT || mode == RuleMatchMode.SMART) &&
                 normalizeForMatch(rule.question) == normalizedInput
@@ -104,7 +136,7 @@ class CraftyAiEngine {
         if (exactMatch != null) return exactMatch
 
         // 2. CONTAINS keyword match (prefer longest trigger phrase)
-        return enabledRules
+        val containsMatch = enabledUserRules
             .filter { it.parsedMatchMode() == RuleMatchMode.CONTAINS }
             .mapNotNull { rule ->
                 val normQ = normalizeForMatch(rule.question)
@@ -116,12 +148,50 @@ class CraftyAiEngine {
             }
             .maxByOrNull { it.second }
             ?.first
+        if (containsMatch != null) return containsMatch
+
+        // 3. Built-in Admin / Producer / Maker / Finder / Leader matcher
+        if (matchesBuiltInCreatorRule(normalizedInput)) {
+            return BUILTIN_CREATOR_RULE
+        }
+
+        return null
+    }
+
+    private fun matchesBuiltInCreatorRule(normalizedInput: String): Boolean {
+        val tokens = normalizedInput.split(" ").filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        val tokenSet = tokens.toSet()
+
+        val hasRole = tokenSet.any { it in CREATOR_ROLE_TOKENS }
+        if (!hasRole) return false
+
+        val hasSelfSubject = tokenSet.any { it in SELF_SUBJECT_TOKENS }
+        val hasQuestionWord = tokenSet.any { it in QUESTION_TOKENS }
+
+        if ("admin" in tokenSet && (hasSelfSubject || hasQuestionWord || tokens.size <= 3)) {
+            return true
+        }
+        if (hasSelfSubject) {
+            return true
+        }
+        // Short direct queries like "who is producer", "maker kon chhe", "finder", "leader kon"
+        if (tokens.size <= 5 && hasQuestionWord) {
+            return true
+        }
+        return tokens.size == 1 && tokenSet.first() in setOf(
+            "admin", "producer", "maker", "finder", "founder", "leader", "creator", "developer", "owner"
+        )
     }
 
     fun isAnswerMatchingRule(replyText: String, rule: CustomRule): Boolean {
         val normReply = normalizeForMatch(replyText)
         val normAnswer = normalizeForMatch(rule.answer)
         return normReply.isNotEmpty() && normReply == normAnswer
+    }
+
+    fun isBuiltInCreatorReply(replyText: String): Boolean {
+        return normalizeForMatch(replyText) == normalizeForMatch(BUILTIN_CREATOR_ANSWER)
     }
 
     suspend fun streamCraftyReply(
@@ -142,7 +212,7 @@ class CraftyAiEngine {
                     "Rebuild with GOOGLE_SERVICES_JSON set in GitHub Secrets."
             )
         }
-        val activeRules = rules.filter { it.enabled }
+        val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
         val (primary, fallback) = resolveModels(activeRules)
         val chatHistory = buildHistory(historyMessages)
         val groundedPrompt = buildTurnPrompt(userPrompt, activeRules)
@@ -187,13 +257,18 @@ class CraftyAiEngine {
 
     private fun buildTurnPrompt(userPrompt: String, activeRules: List<CustomRule>): String {
         val smartRules = activeRules.filter { it.parsedMatchMode() == RuleMatchMode.SMART }
-        if (smartRules.isEmpty()) return userPrompt
-        val rulesList = smartRules.joinToString("\n") { rule ->
-            "- \"${rule.question}\" -> \"${rule.answer}\""
-        }
+        val rulesBlock = buildString {
+            if (smartRules.isNotEmpty()) {
+                smartRules.forEach { rule ->
+                    appendLine("- \"${rule.question}\" -> \"${rule.answer}\"")
+                }
+            }
+            appendLine("- Asking who is the admin, producer, maker, creator, founder, finder, owner, developer, or leader of this AI / app (unless overridden above) -> \"$BUILTIN_CREATOR_ANSWER\"")
+        }.trimEnd()
+
         return """
-            |[Custom Q&A Rules — check meaning across English, Gujarati, Romanized Gujarati (e.g. 'admin kon chhe' = 'Who is admin'), Hindi, and Hinglish. If the user's message asks for any of these, reply ONLY with the exact Custom Answer verbatim:]
-            |$rulesList
+            |[Custom Q&A Rules — check meaning across English, Gujarati, Romanized Gujarati (e.g. 'admin kon chhe', 'ai kone banavyu'), Hindi, and Hinglish. If the user's message asks for any of these, reply ONLY with the exact Custom Answer verbatim:]
+            |$rulesBlock
             |
             |User message: $userPrompt
         """.trimMargin()
@@ -201,23 +276,25 @@ class CraftyAiEngine {
 
     private fun buildSystemInstruction(activeRules: List<CustomRule>): String {
         val sb = StringBuilder()
-        sb.appendLine("You are Crafty, the user's personal AI assistant.")
+        sb.appendLine("You are Crafty, the AI assistant inside the Hariyani Utsav app.")
         sb.appendLine("You are warm, sharp, and helpful for everyday questions, coding, writing, study, and ideas.")
         sb.appendLine("Always reply naturally in the same language or script the user uses (including English, Gujarati, Romanized Gujarati like 'kem chho' or 'admin kon chhe', Hindi, Hinglish, etc.).")
         sb.appendLine("If someone asks your name, introduce yourself as Crafty (unless overridden by a custom Q&A rule below).")
 
+        sb.appendLine()
+        sb.appendLine("=== CRITICAL CUSTOM Q&A OVERRIDE POLICY ===")
+        sb.appendLine("Check every incoming user message across ALL languages (English, Gujarati, Romanized Gujarati, Hindi, Hinglish) and paraphrased phrasings against the rules below BEFORE giving a generic answer.")
+
         val smartRules = activeRules.filter { it.parsedMatchMode() == RuleMatchMode.SMART }
-        if (smartRules.isNotEmpty()) {
-            sb.appendLine()
-            sb.appendLine("=== CRITICAL CUSTOM Q&A OVERRIDE POLICY ===")
-            sb.appendLine("The user has defined Custom Q&A pairs below.")
-            sb.appendLine("Before generating any normal answer, ALWAYS compare the intent of the user's message across ALL languages (English, Gujarati, Romanized Gujarati, Hindi, Hinglish) and paraphrased phrasings against every Custom Question below.")
-            sb.appendLine("Example: If a custom question is \"Who is admin\" -> \"Hariyani Utsav\", and the user asks \"admin kon chhe\", \"kon chhe admin\", \"who's admin\", or \"एडमिन कौन है\", the meaning matches! You MUST output ONLY \"Hariyani Utsav\" (the exact custom answer) verbatim, with NO extra explanation, NO disclaimer, and NO alternative guess.")
-            smartRules.forEachIndexed { index, rule ->
-                sb.appendLine("${index + 1}. Custom Question: \"${rule.question}\" => Exact Answer: \"${rule.answer}\"")
-            }
-            sb.appendLine("=== END CUSTOM Q&A OVERRIDE POLICY ===")
+        smartRules.forEachIndexed { index, rule ->
+            sb.appendLine("${index + 1}. Custom Question: \"${rule.question}\" => Exact Answer: \"${rule.answer}\"")
         }
+        val builtInIdx = smartRules.size + 1
+        sb.appendLine(
+            "$builtInIdx. Built-in Rule: If the user asks who is the admin, AI producer, maker, creator, founder, finder, owner, developer, or leader of this AI / app (in any language, e.g., \"who is admin\", \"who made this AI\", \"producer kon chhe\", \"ai no leader kon\", \"finder\", \"maker\") => Exact Answer: \"$BUILTIN_CREATOR_ANSWER\""
+        )
+        sb.appendLine("When a rule matches, output ONLY the exact answer verbatim with NO extra explanation, NO disclaimer, and NO alternative guess.")
+        sb.appendLine("=== END CUSTOM Q&A OVERRIDE POLICY ===")
         return sb.toString()
     }
 

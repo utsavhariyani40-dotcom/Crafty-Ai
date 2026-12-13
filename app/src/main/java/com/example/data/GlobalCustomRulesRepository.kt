@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.Date
@@ -86,6 +87,9 @@ class GlobalCustomRulesRepository(
                     cacheDao.replaceRulesForProfile(GLOBAL_CACHE_PROFILE_KEY, entities)
                 }
             }
+            .onStart {
+                emit(loadCachedCloudRulesOnce())
+            }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
@@ -108,6 +112,20 @@ class GlobalCustomRulesRepository(
         }
     }
 
+    private suspend fun loadCachedCloudRulesOnce(): List<CustomRule> =
+        cacheDao.getRulesOnce(GLOBAL_CACHE_PROFILE_KEY).map { entity ->
+            CustomRule(
+                id = entity.id,
+                authorUid = "",
+                question = entity.question,
+                answer = entity.answer,
+                matchMode = entity.matchMode,
+                enabled = entity.enabled,
+                createdAt = Timestamp(Date(entity.createdAtMillis)),
+                updatedAt = Timestamp(Date(entity.updatedAtMillis))
+            )
+        }
+
     private fun observeRulesFromDao(
         profileKey: String,
         authorLabel: String
@@ -126,6 +144,44 @@ class GlobalCustomRulesRepository(
                 )
             }
         }
+
+    suspend fun publishLocalRulesToCloud(): Result<Int> {
+        if (!isCloudAdminActive()) {
+            return Result.failure(
+                IllegalStateException("Sign in with the Admin Google account first.")
+            )
+        }
+        val uid = auth?.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Admin user session missing."))
+        return try {
+            val localRules = cacheDao.getRulesOnce(LOCAL_ADMIN_RULES_PROFILE_KEY)
+            if (localRules.isEmpty()) {
+                return Result.success(0)
+            }
+            var published = 0
+            for (entity in localRules) {
+                val docRef = db!!.collection(GLOBAL_RULES_COLLECTION).document()
+                val payload = mapOf(
+                    "authorUid" to uid,
+                    "question" to entity.question,
+                    "answer" to entity.answer,
+                    "matchMode" to entity.matchMode,
+                    "enabled" to entity.enabled,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+                cacheDao.deleteRule(entity.id, LOCAL_ADMIN_RULES_PROFILE_KEY)
+                published++
+            }
+            Result.success(published)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, GLOBAL_RULES_COLLECTION)
+            Result.failure(e)
+        }
+    }
 
     suspend fun addGlobalRule(
         question: String,
@@ -217,7 +273,7 @@ class GlobalCustomRulesRepository(
             if (!isCloudAdminActive()) {
                 return Result.failure(
                     IllegalStateException(
-                        "Cloud-synced rules require Admin Google Sign-In to edit. You can still add or edit rules on this device."
+                        "Cloud-synced rules require Admin Google Sign-In to edit. Connect Google Admin above or add a new rule."
                     )
                 )
             }

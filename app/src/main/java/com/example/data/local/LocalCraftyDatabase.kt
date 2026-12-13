@@ -52,6 +52,9 @@ interface LocalCraftyDao {
     @Query("SELECT * FROM local_custom_rules WHERE profileKey = :profileKey ORDER BY createdAtMillis DESC")
     fun observeRules(profileKey: String): Flow<List<LocalCustomRuleEntity>>
 
+    @Query("SELECT * FROM local_custom_rules WHERE profileKey = :profileKey ORDER BY createdAtMillis DESC")
+    suspend fun getRulesOnce(profileKey: String): List<LocalCustomRuleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRule(rule: LocalCustomRuleEntity)
 

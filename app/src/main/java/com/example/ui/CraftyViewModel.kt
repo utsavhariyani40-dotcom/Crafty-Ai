@@ -3,6 +3,7 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.BUILTIN_CREATOR_RULE
 import com.example.ai.CraftyAiEngine
 import com.example.auth.AdminSecurityManager
 import com.example.data.AdminLockState
@@ -98,6 +99,10 @@ class CraftyViewModel(
     private val _isSavingRule = MutableStateFlow(false)
     val isSavingRule: StateFlow<Boolean> = _isSavingRule.asStateFlow()
 
+    private val _isPublishingLocalRules = MutableStateFlow(false)
+    val isPublishingLocalRules: StateFlow<Boolean> = _isPublishingLocalRules.asStateFlow()
+
+    private var isSessionPasswordUnlocked = false
     private var lastFailedPrompt: String? = null
     private var generationJob: Job? = null
 
@@ -106,14 +111,27 @@ class CraftyViewModel(
     }
 
     fun refreshAdminState() {
-        val current = _adminLockState.value
-        if (current is AdminLockState.Unlocked && current.isCloudSynced == adminSecurityManager.isCloudAdminActive) {
+        if (isSessionPasswordUnlocked) {
+            _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
             return
         }
         viewModelScope.launch {
             _adminAuthError.value = null
             _adminLockState.value = AdminLockState.Checking
             _adminLockState.value = adminSecurityManager.evaluateLockState()
+        }
+    }
+
+    fun onAdminGoogleAuthStateChanged() {
+        viewModelScope.launch {
+            if (isSessionPasswordUnlocked) {
+                if (adminSecurityManager.isCloudAdminActive) {
+                    adminSecurityManager.syncLocalVerifierToCloudIfMissing()
+                }
+                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
+            } else {
+                _adminLockState.value = adminSecurityManager.evaluateLockState()
+            }
         }
     }
 
@@ -141,7 +159,8 @@ class CraftyViewModel(
             val result = adminSecurityManager.setupInitialPassword(password)
             _isVerifyingAdmin.value = false
             if (result.isSuccess) {
-                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
+                isSessionPasswordUnlocked = true
+                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
                 _statusMessage.value = "Admin password set and unlocked"
             } else {
                 _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
@@ -164,7 +183,8 @@ class CraftyViewModel(
             _isVerifyingAdmin.value = false
             if (result.isSuccess) {
                 if (result.getOrDefault(false)) {
-                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
+                    isSessionPasswordUnlocked = true
+                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
                     _statusMessage.value = "Admin mode unlocked"
                 } else {
                     _adminAuthError.value = "Incorrect admin password."
@@ -210,6 +230,7 @@ class CraftyViewModel(
     }
 
     fun lockAdmin() {
+        isSessionPasswordUnlocked = false
         viewModelScope.launch {
             _adminAuthError.value = null
             _adminLockState.value = adminSecurityManager.evaluateLockState()
@@ -274,11 +295,13 @@ class CraftyViewModel(
                     val matchedSmartRule = rules.firstOrNull { rule ->
                         rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
                     }
+                    val matchedBuiltIn = matchedSmartRule == null && aiEngine.isBuiltInCreatorReply(replyText)
                     val saveAiResult = repository.addChatMessage(
                         role = MessageRole.MODEL,
                         text = replyText,
-                        source = if (matchedSmartRule != null) MessageSource.RULE else MessageSource.AI,
+                        source = if (matchedSmartRule != null || matchedBuiltIn) MessageSource.RULE else MessageSource.AI,
                         matchedQuestion = matchedSmartRule?.question
+                            ?: if (matchedBuiltIn) BUILTIN_CREATOR_RULE.question else null
                     )
                     if (saveAiResult.isFailure) {
                         _aiError.value = saveAiResult.exceptionOrNull()?.localizedMessage
@@ -326,11 +349,13 @@ class CraftyViewModel(
                     val matchedSmartRule = rules.firstOrNull { rule ->
                         rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
                     }
+                    val matchedBuiltIn = matchedSmartRule == null && aiEngine.isBuiltInCreatorReply(replyText)
                     repository.addChatMessage(
                         role = MessageRole.MODEL,
                         text = replyText,
-                        source = if (matchedSmartRule != null) MessageSource.RULE else MessageSource.AI,
+                        source = if (matchedSmartRule != null || matchedBuiltIn) MessageSource.RULE else MessageSource.AI,
                         matchedQuestion = matchedSmartRule?.question
+                            ?: if (matchedBuiltIn) BUILTIN_CREATOR_RULE.question else null
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -417,6 +442,30 @@ class CraftyViewModel(
             } else {
                 _statusMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Failed to delete rule"
+            }
+        }
+    }
+
+    fun publishLocalRulesToCloud() {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            return
+        }
+        if (_isPublishingLocalRules.value) return
+        viewModelScope.launch {
+            _isPublishingLocalRules.value = true
+            val result = globalRulesRepository.publishLocalRulesToCloud()
+            _isPublishingLocalRules.value = false
+            if (result.isSuccess) {
+                val count = result.getOrDefault(0)
+                _statusMessage.value = if (count > 0) {
+                    "Published $count Q&A rule${if (count == 1) "" else "s"} for all phones"
+                } else {
+                    "All device rules are already synced"
+                }
+            } else {
+                _statusMessage.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Could not publish device rules to cloud"
             }
         }
     }
