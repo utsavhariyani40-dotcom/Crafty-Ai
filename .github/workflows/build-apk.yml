@@ -75,7 +75,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Crafty-debug-apk
+          name: Hariyani-Utsav-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -84,9 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Crafty.apk
-          TAG="crafty-apk-r${{ github.run_number }}"
-          gh release create "$TAG" Crafty.apk \
-            --title "Crafty APK Build #${{ github.run_number }}" \
-            --notes "Direct installable Android APK for Crafty." \
+          cp app/build/outputs/apk/debug/app-debug.apk Hariyani-Utsav.apk
+          TAG="hariyani-utsav-apk-r${{ github.run_number }}"
+          gh release create "$TAG" Hariyani-Utsav.apk \
+            --title "Hariyani Utsav APK Build #${{ github.run_number }}" \
+            --notes "Direct installable Android APK for Hariyani Utsav." \
             --latest

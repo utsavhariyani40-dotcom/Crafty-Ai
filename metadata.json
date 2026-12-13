@@ -1,5 +1,5 @@
 {
-  "name": "Crafty",
+  "name": "Hariyani Utsav",
   "description": "Your personal AI assistant with custom Q&A rules and smart Gemini-powered answers.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
