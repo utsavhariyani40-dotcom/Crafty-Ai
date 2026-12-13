@@ -6,6 +6,7 @@ import com.example.data.CustomRule
 import com.example.data.MessageRole
 import com.example.data.RuleMatchMode
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -129,6 +130,18 @@ class CraftyAiEngine {
         rules: List<CustomRule>,
         onChunk: (String) -> Unit
     ): String {
+        val firebaseReady = try {
+            FirebaseApp.getInstance()
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (!firebaseReady) {
+            throw IllegalStateException(
+                "Firebase is not configured in this APK build (missing google-services.json). " +
+                    "Rebuild with GOOGLE_SERVICES_JSON set in GitHub Secrets."
+            )
+        }
         val activeRules = rules.filter { it.enabled }
         val (primary, fallback) = resolveModels(activeRules)
         val chatHistory = buildHistory(historyMessages)

@@ -193,7 +193,10 @@ fun onGoogleSignInClicked(
     )
     val clientId = if (clientIdRes != 0) context.getString(clientIdRes) else ""
     if (clientId.isBlank()) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError(
+            "Google Sign-In is not configured in this APK build (missing google-services.json / default_web_client_id). " +
+                "Rebuild with GOOGLE_SERVICES_JSON set in GitHub Secrets."
+        )
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
