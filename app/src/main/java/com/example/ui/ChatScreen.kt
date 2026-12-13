@@ -108,7 +108,6 @@ fun ChatScreen(
     onSendMessage: (String) -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
-    onOpenCustomRules: () -> Unit,
     onCopyText: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -118,7 +117,6 @@ fun ChatScreen(
 
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
     val activeRules = remember(customRules) { customRules.filter { it.enabled } }
-    val activeRulesCount = activeRules.size
 
     // Animate smoothly only when discrete message items are added
     LaunchedEffect(messages.size) {
@@ -145,46 +143,6 @@ fun ChatScreen(
             .fillMaxSize()
             .imePadding()
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenCustomRules)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (activeRulesCount == 0) {
-                            "No global Q&As yet — Admin can add rules"
-                        } else {
-                            "$activeRulesCount Global Q&A ${if (activeRulesCount == 1) "rule" else "rules"} active"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = "Admin",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
 
         Box(
             modifier = Modifier
@@ -235,7 +193,6 @@ fun ChatScreen(
                         CraftyEmptyChatState(
                             activeRules = activeRules,
                             onPromptSelected = onSendMessage,
-                            onOpenCustomRules = onOpenCustomRules,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -408,7 +365,6 @@ fun ChatScreen(
 private fun CraftyEmptyChatState(
     activeRules: List<CustomRule>,
     onPromptSelected: (String) -> Unit,
-    onOpenCustomRules: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val suggestions = remember(activeRules) {
@@ -451,7 +407,7 @@ private fun CraftyEmptyChatState(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Ask any normal AI question, or add your own Custom Q&A rules so Crafty replies exactly how you want.",
+            text = "Ask me anything — everyday questions, writing, study, or quick ideas.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(max = 420.dp)
@@ -479,22 +435,6 @@ private fun CraftyEmptyChatState(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer
                     )
                 )
-            }
-        }
-
-        if (activeRules.isEmpty()) {
-            Spacer(modifier = Modifier.height(14.dp))
-            TextButton(
-                onClick = onOpenCustomRules,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QuestionAnswer,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Admin Custom Q&A")
             }
         }
     }

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Hariyani Utsav</string>
-    <string name="crafty_tagline">Your personal AI with custom Q&amp;A memory</string>
-    <string name="auth_subtitle">Start instantly with a username or as a guest, or sign in with Google to sync across devices.</string>
+    <string name="crafty_tagline">Your personal AI assistant</string>
+    <string name="auth_subtitle">Tap below to start chatting right away.</string>
     <string name="username_label">Username</string>
     <string name="username_placeholder">Enter your name…</string>
     <string name="continue_with_username">Continue with Username</string>

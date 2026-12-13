@@ -90,8 +90,6 @@ fun CustomRulesScreen(
     onSetupPassword: (String, String) -> Unit,
     onChangePassword: (current: String, newPass: String, confirm: String, onComplete: (Boolean) -> Unit) -> Unit,
     onLockAdmin: () -> Unit,
-    onAdminSignInClick: () -> Unit,
-    onSwitchAdminAccountClick: () -> Unit,
     onRetryAdminCheck: () -> Unit,
     onClearAdminError: () -> Unit,
     onSaveRule: (
@@ -113,8 +111,6 @@ fun CustomRulesScreen(
             errorMessage = adminAuthError,
             onUnlockWithPassword = onUnlockWithPassword,
             onSetupPassword = onSetupPassword,
-            onAdminSignInClick = onAdminSignInClick,
-            onSwitchAdminAccountClick = onSwitchAdminAccountClick,
             onRetryAdminCheck = onRetryAdminCheck,
             onClearError = onClearAdminError,
             modifier = modifier.fillMaxSize()
@@ -207,13 +203,11 @@ fun CustomRulesScreen(
                 if (allRules.isEmpty()) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         AdminUnlockedBanner(
-                            isCloudSynced = adminLockState.isCloudSynced,
                             onLock = onLockAdmin,
                             onChangePassword = {
                                 onClearAdminError()
                                 showChangePasswordDialog = true
                             },
-                            onSyncWithGoogle = onAdminSignInClick,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                         )
                         EmptyRulesState(
@@ -239,13 +233,11 @@ fun CustomRulesScreen(
                     ) {
                         item(key = "admin_unlocked_banner") {
                             AdminUnlockedBanner(
-                                isCloudSynced = adminLockState.isCloudSynced,
                                 onLock = onLockAdmin,
                                 onChangePassword = {
                                     onClearAdminError()
                                     showChangePasswordDialog = true
-                                },
-                                onSyncWithGoogle = onAdminSignInClick
+                                }
                             )
                         }
 
@@ -408,8 +400,6 @@ private fun AdminLockGate(
     errorMessage: String?,
     onUnlockWithPassword: (String) -> Unit,
     onSetupPassword: (String, String) -> Unit,
-    onAdminSignInClick: () -> Unit,
-    onSwitchAdminAccountClick: () -> Unit,
     onRetryAdminCheck: () -> Unit,
     onClearError: () -> Unit,
     modifier: Modifier = Modifier
@@ -489,56 +479,15 @@ private fun AdminLockGate(
                 }
 
                 when (lockState) {
-                    is AdminLockState.Checking -> {
+                    is AdminLockState.Checking,
+                    is AdminLockState.RequiresAdminSignIn,
+                    is AdminLockState.WrongAccount -> {
                         CircularProgressIndicator(modifier = Modifier.padding(vertical = 8.dp))
                         Text(
                             text = "Checking admin access…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    is AdminLockState.RequiresAdminSignIn -> {
-                        Text(
-                            text = "Sign in with the administrator Google account to verify ownership, then enter your password.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = onAdminSignInClick,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("admin_google_signin_button")
-                        ) {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign in as Admin (Google)")
-                        }
-                    }
-
-                    is AdminLockState.WrongAccount -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Signed in as ${lockState.currentEmail.ifBlank { "another account" }}. Switch to the administrator Google account to manage global Q&A rules.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onSwitchAdminAccountClick,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text("Sign out & Switch Account")
-                        }
                     }
 
                     is AdminLockState.NeedsInitialSetup -> {
@@ -704,10 +653,8 @@ private fun AdminLockGate(
 
 @Composable
 private fun AdminUnlockedBanner(
-    isCloudSynced: Boolean,
     onLock: () -> Unit,
     onChangePassword: () -> Unit,
-    onSyncWithGoogle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -716,81 +663,59 @@ private fun AdminUnlockedBanner(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AdminPanelSettings,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                Icon(
+                    imageVector = Icons.Rounded.AdminPanelSettings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "Admin Unlocked",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Column {
-                        Text(
-                            text = "Admin Unlocked",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (isCloudSynced) {
-                                "Global cloud sync active for all APK users"
-                            } else {
-                                "Unlocked without Google ID • Saved on this device"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onChangePassword,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = "Change admin password",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(
-                        onClick = onLock,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("lock_admin_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Lock admin mode",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                    Text(
+                        text = "Password protected • Saved on this device",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
-            if (!isCloudSynced) {
-                OutlinedButton(
-                    onClick = onSyncWithGoogle,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onChangePassword,
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AccountCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = "Change admin password",
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Optional: Sync to All Phones (Google)")
+                }
+                IconButton(
+                    onClick = onLock,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("lock_admin_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Lock admin mode",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
