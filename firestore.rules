@@ -1,0 +1,84 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidCustomRule(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.question is string && data.question.size() >= 1 && data.question.size() <= 300 &&
+             data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 2000 &&
+             data.matchMode is string && data.matchMode in ['EXACT', 'CONTAINS', 'SMART'] &&
+             data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.role is string && data.role in ['USER', 'MODEL'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 16000 &&
+             data.source is string && data.source in ['USER', 'RULE', 'AI'] &&
+             (!('matchedQuestion' in data) || (data.matchedQuestion is string && data.matchedQuestion.size() >= 1 && data.matchedQuestion.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/custom_rules/{ruleId} {
+      allow get: if isOwner(userId) && isValidId(ruleId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(ruleId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'question', 'answer', 'matchMode', 'enabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'question', 'answer', 'matchMode', 'enabled', 'createdAt', 'updatedAt']) &&
+                       isValidCustomRule(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(ruleId) &&
+                       isValidCustomRule(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['question', 'answer', 'matchMode', 'enabled', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(ruleId);
+    }
+
+    match /users/{userId}/chat_messages/{messageId} {
+      allow get: if isOwner(userId) && isValidId(messageId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(messageId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'role', 'text', 'source', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'role', 'text', 'source', 'matchedQuestion', 'createdAt']) &&
+                       isValidChatMessage(incoming());
+
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(messageId);
+    }
+  }
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Crafty</string>
+    <string name="crafty_tagline">Your personal AI with custom Q&amp;A memory</string>
+    <string name="auth_subtitle">Start instantly with a username or as a guest, or sign in with Google to sync across devices.</string>
+    <string name="username_label">Username</string>
+    <string name="username_placeholder">Enter your name…</string>
+    <string name="continue_with_username">Continue with Username</string>
+    <string name="continue_as_guest">Continue as Guest</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_custom_qa">Custom Q&amp;A</string>
+    <string name="chat_input_hint">Ask Crafty anything…</string>
+    <string name="send_message_desc">Send message</string>
+    <string name="clear_chat_title">Clear conversation?</string>
+    <string name="clear_chat_body">This will remove your current chat messages with Crafty. Your Custom Q&amp;A rules will stay safe.</string>
+    <string name="add_custom_qa">Add Q&amp;A</string>
+    <string name="edit_custom_qa">Edit Q&amp;A</string>
+    <string name="question_label">Question / Trigger</string>
+    <string name="question_placeholder">e.g. Who is admin</string>
+    <string name="answer_label">Crafty\'s Answer</string>
+    <string name="answer_placeholder">e.g. Utsav</string>
+    <string name="match_mode_label">Matching Style</string>
+    <string name="sign_out">Sign out</string>
+    <string name="switch_profile">Switch Profile</string>
+</resources>

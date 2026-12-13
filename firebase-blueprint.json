@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "CustomRule": {
+      "title": "CustomRule",
+      "description": "A user-defined custom question and answer rule for Crafty AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "question": {
+          "type": "string",
+          "description": "Trigger question or phrase defined by the user."
+        },
+        "answer": {
+          "type": "string",
+          "description": "Custom answer Crafty returns when matched."
+        },
+        "matchMode": {
+          "type": "string",
+          "enum": ["EXACT", "CONTAINS", "SMART"],
+          "description": "How Crafty matches user prompts to this custom rule."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this custom rule is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rule was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rule was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "question", "answer", "matchMode", "enabled", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single message in the user's conversation with Crafty AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "MODEL"],
+          "description": "Sender role in the chat session."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["USER", "RULE", "AI"],
+          "description": "Whether the message came from the user, a custom Q&A rule, or Crafty AI."
+        },
+        "matchedQuestion": {
+          "type": "string",
+          "description": "Optional custom question that triggered a RULE reply."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "role", "text", "source", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/custom_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/CustomRule" },
+      "description": "Per-user custom Q&A rules for Crafty."
+    },
+    "/users/{userId}/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Per-user chat history with Crafty."
+    }
+  }
+}
