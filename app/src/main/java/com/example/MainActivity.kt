@@ -33,9 +33,11 @@ import com.example.ui.CraftyApp
 import com.example.ui.CraftyViewModel
 import com.example.ui.theme.CraftyTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,10 +61,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppContent(auth: FirebaseAuth = remember { Firebase.auth }) {
+fun AppContent() {
     val context = LocalContext.current
-    val currentUser by auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth: FirebaseAuth? = remember(context) {
+        if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
+    }
+    val currentUser by (auth?.authStateFlow() ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
 
     var localSession by remember {
         mutableStateOf(SessionPreferences.loadLocalSession(context))
