@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AdminLockState
 import com.example.data.CustomRule
+import com.example.data.LOCAL_ADMIN_AUTHOR
 import com.example.data.RuleMatchMode
 import com.example.data.UiState
 
@@ -212,6 +213,7 @@ fun CustomRulesScreen(
                                 onClearAdminError()
                                 showChangePasswordDialog = true
                             },
+                            onSyncWithGoogle = onAdminSignInClick,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                         )
                         EmptyRulesState(
@@ -242,7 +244,8 @@ fun CustomRulesScreen(
                                 onChangePassword = {
                                     onClearAdminError()
                                     showChangePasswordDialog = true
-                                }
+                                },
+                                onSyncWithGoogle = onAdminSignInClick
                             )
                         }
 
@@ -464,7 +467,7 @@ private fun AdminLockGate(
                 )
 
                 Text(
-                    text = "Only the admin can add, edit, or delete Custom Q&A rules. Changes sync globally for everyone using the app.",
+                    text = "Only the admin can add, edit, or delete Custom Q&A rules with the admin password. No Google account is required.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -704,6 +707,7 @@ private fun AdminUnlockedBanner(
     isCloudSynced: Boolean,
     onLock: () -> Unit,
     onChangePassword: () -> Unit,
+    onSyncWithGoogle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -712,61 +716,81 @@ private fun AdminUnlockedBanner(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
         modifier = modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AdminPanelSettings,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column {
-                    Text(
-                        text = "Admin Unlocked",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AdminPanelSettings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = if (isCloudSynced) {
-                            "Global sync active for all APK users"
-                        } else {
-                            "Local device mode (offline build)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column {
+                        Text(
+                            text = "Admin Unlocked",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isCloudSynced) {
+                                "Global cloud sync active for all APK users"
+                            } else {
+                                "Unlocked without Google ID • Saved on this device"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onChangePassword,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = "Change admin password",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = onLock,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("lock_admin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Lock admin mode",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onChangePassword,
-                    modifier = Modifier.minimumInteractiveComponentSize()
+            if (!isCloudSynced) {
+                OutlinedButton(
+                    onClick = onSyncWithGoogle,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = "Change admin password",
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = Icons.Rounded.AccountCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                }
-                IconButton(
-                    onClick = onLock,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("lock_admin_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "Lock admin mode",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Optional: Sync to All Phones (Google)")
                 }
             }
         }
@@ -935,25 +959,41 @@ private fun CustomRuleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    color = if (rule.enabled) {
-                        MaterialTheme.colorScheme.tertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    shape = RoundedCornerShape(8.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = mode.title,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                    Surface(
                         color = if (rule.enabled) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
+                            MaterialTheme.colorScheme.tertiaryContainer
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.surfaceVariant
                         },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = mode.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (rule.enabled) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (rule.authorUid == LOCAL_ADMIN_AUTHOR) "Device" else "Cloud",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

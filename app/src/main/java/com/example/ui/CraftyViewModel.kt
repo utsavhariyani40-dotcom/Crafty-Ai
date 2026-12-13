@@ -107,10 +107,8 @@ class CraftyViewModel(
 
     fun refreshAdminState() {
         val current = _adminLockState.value
-        if (current is AdminLockState.Unlocked) {
-            if (!adminSecurityManager.isCloudConfigured || adminSecurityManager.isSignedInAsAdmin()) {
-                return
-            }
+        if (current is AdminLockState.Unlocked && current.isCloudSynced == adminSecurityManager.isCloudAdminActive) {
+            return
         }
         viewModelScope.launch {
             _adminAuthError.value = null
@@ -121,6 +119,10 @@ class CraftyViewModel(
 
     fun clearAdminError() {
         _adminAuthError.value = null
+    }
+
+    fun reportAdminStatus(message: String) {
+        _statusMessage.value = message
     }
 
     fun setupAdminPassword(password: String, confirmPassword: String) {
@@ -139,7 +141,7 @@ class CraftyViewModel(
             val result = adminSecurityManager.setupInitialPassword(password)
             _isVerifyingAdmin.value = false
             if (result.isSuccess) {
-                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudConfigured)
+                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
                 _statusMessage.value = "Admin password set and unlocked"
             } else {
                 _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
@@ -162,7 +164,7 @@ class CraftyViewModel(
             _isVerifyingAdmin.value = false
             if (result.isSuccess) {
                 if (result.getOrDefault(false)) {
-                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudConfigured)
+                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
                     _statusMessage.value = "Admin mode unlocked"
                 } else {
                     _adminAuthError.value = "Incorrect admin password."
@@ -373,10 +375,12 @@ class CraftyViewModel(
             }
             _isSavingRule.value = false
             if (result.isSuccess) {
-                _statusMessage.value = if (editingRuleId.isNullOrBlank()) {
-                    "Global Q&A added for all users"
-                } else {
-                    "Global Q&A updated for all users"
+                val synced = globalRulesRepository.isCloudAdminActive()
+                _statusMessage.value = when {
+                    editingRuleId.isNullOrBlank() && synced -> "Global Q&A added for all users"
+                    editingRuleId.isNullOrBlank() -> "Custom Q&A added on this device"
+                    synced -> "Global Q&A updated for all users"
+                    else -> "Custom Q&A updated"
                 }
                 onComplete(true)
             } else {

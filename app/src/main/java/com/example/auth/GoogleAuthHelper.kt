@@ -69,6 +69,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -216,6 +217,15 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "Google Sign-In credential error", e)
+            val raw = e.errorMessage?.toString().orEmpty()
+            val friendly = if ("28436" in raw || "Developer" in raw || "SHA" in raw || "reauth" in raw.lowercase()) {
+                "Google Sign-In isn't authorized for this APK's signing certificate. Continue with Username, Guest, or password-only Admin."
+            } else {
+                raw.ifBlank { "Google Sign-In could not complete. Try Username or Guest instead." }
+            }
+            onAuthError(friendly)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -452,6 +462,7 @@ fun AuthScreen(
                         scope = scope,
                         onAuthCancelled = {
                             isGoogleLoading = false
+                            errorMessage = "Google Sign-In did not complete. You can continue instantly with Username or Guest above."
                         }
                     )
                 },

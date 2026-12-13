@@ -255,7 +255,14 @@ fun CraftyApp(
                                                     snackbarHostState.showSnackbar(msg)
                                                 }
                                             },
-                                            scope = scope
+                                            scope = scope,
+                                            onAuthCancelled = {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Google Sign-In did not complete. Username, Guest, and Password Admin still work!"
+                                                    )
+                                                }
+                                            }
                                         )
                                     }
                                 )
@@ -425,7 +432,14 @@ fun CraftyApp(
                                             snackbarHostState.showSnackbar(msg)
                                         }
                                     },
-                                    scope = scope
+                                    scope = scope,
+                                    onAuthCancelled = {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Google Sign-In did not complete. Password-only Admin works without Google ID."
+                                            )
+                                        }
+                                    }
                                 )
                             },
                             onSwitchAdminAccountClick = {

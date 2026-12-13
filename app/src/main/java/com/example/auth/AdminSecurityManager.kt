@@ -48,14 +48,11 @@ class AdminSecurityManager(
         return user.email?.equals(ADMIN_EMAIL, ignoreCase = true) == true
     }
 
+    val isCloudAdminActive: Boolean
+        get() = isCloudConfigured && isSignedInAsAdmin()
+
     suspend fun evaluateLockState(): AdminLockState {
-        if (isCloudConfigured) {
-            val user = auth?.currentUser
-                ?: return AdminLockState.RequiresAdminSignIn
-            val email = user.email.orEmpty()
-            if (!email.equals(ADMIN_EMAIL, ignoreCase = true)) {
-                return AdminLockState.WrongAccount(email)
-            }
+        if (isCloudAdminActive) {
             return try {
                 val doc = db!!.collection(CONFIG_COLLECTION)
                     .document(SECURITY_DOC_ID)
@@ -77,9 +74,7 @@ class AdminSecurityManager(
                         .await()
                     if (cached.exists()) AdminLockState.Locked else AdminLockState.NeedsInitialSetup
                 } catch (_: Exception) {
-                    AdminLockState.Error(
-                        e.localizedMessage ?: "Could not verify admin configuration. Check your connection."
-                    )
+                    if (loadLocalVerifier() != null) AdminLockState.Locked else AdminLockState.NeedsInitialSetup
                 }
             }
         } else {
@@ -98,7 +93,7 @@ class AdminSecurityManager(
         }
         val (saltB64, hashB64) = hashNewPassword(trimmed)
 
-        if (isCloudConfigured) {
+        if (isCloudAdminActive) {
             val uid = auth?.currentUser?.uid
                 ?: return Result.failure(IllegalStateException("Admin must be signed in first."))
             val docPath = "$CONFIG_COLLECTION/$SECURITY_DOC_ID"
@@ -119,6 +114,7 @@ class AdminSecurityManager(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(payload).await()
+                saveLocalVerifier(saltB64, hashB64, DEFAULT_ITERATIONS)
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e
@@ -135,7 +131,7 @@ class AdminSecurityManager(
     suspend fun verifyPassword(candidate: String): Result<Boolean> {
         if (candidate.isEmpty()) return Result.success(false)
 
-        if (isCloudConfigured) {
+        if (isCloudAdminActive) {
             val docPath = "$CONFIG_COLLECTION/$SECURITY_DOC_ID"
             return try {
                 val doc = db!!.collection(CONFIG_COLLECTION)
@@ -150,6 +146,9 @@ class AdminSecurityManager(
                     expectedHashB64 = cfg.passwordHash,
                     iterations = cfg.iterations.coerceIn(100_000, 500_000)
                 )
+                if (matched) {
+                    saveLocalVerifier(cfg.salt, cfg.passwordHash, cfg.iterations.coerceIn(100_000, 500_000))
+                }
                 Result.success(matched)
             } catch (e: CancellationException) {
                 throw e
@@ -177,7 +176,7 @@ class AdminSecurityManager(
         }
 
         val (saltB64, hashB64) = hashNewPassword(newPassword)
-        if (isCloudConfigured) {
+        if (isCloudAdminActive) {
             val uid = auth?.currentUser?.uid
                 ?: return Result.failure(IllegalStateException("Admin must be signed in."))
             val docPath = "$CONFIG_COLLECTION/$SECURITY_DOC_ID"
@@ -206,6 +205,7 @@ class AdminSecurityManager(
                         )
                     ).await()
                 }
+                saveLocalVerifier(saltB64, hashB64, DEFAULT_ITERATIONS)
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e

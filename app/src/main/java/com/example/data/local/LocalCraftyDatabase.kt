@@ -98,6 +98,9 @@ interface LocalCraftyDao {
     @Query("DELETE FROM local_custom_rules WHERE id = :ruleId AND profileKey = :profileKey")
     suspend fun deleteRule(ruleId: String, profileKey: String)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM local_custom_rules WHERE id = :ruleId AND profileKey = :profileKey)")
+    suspend fun ruleExists(ruleId: String, profileKey: String): Boolean
+
     @Query("SELECT * FROM local_chat_messages WHERE profileKey = :profileKey ORDER BY createdAtMillis ASC")
     fun observeMessages(profileKey: String): Flow<List<LocalChatMessageEntity>>
 
