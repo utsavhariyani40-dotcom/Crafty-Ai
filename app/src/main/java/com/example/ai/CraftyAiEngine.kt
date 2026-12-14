@@ -5,6 +5,7 @@ import com.example.data.ChatMessage
 import com.example.data.CustomRule
 import com.example.data.MessageRole
 import com.example.data.RuleMatchMode
+import com.example.firebase.ensureAppCheckTokenReady
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -218,6 +219,7 @@ class CraftyAiEngine {
                     "Rebuild with GOOGLE_SERVICES_JSON set in GitHub Secrets."
             )
         }
+        ensureAppCheckTokenReady()
         val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
         val (primary, fallback) = resolveModels(activeRules)
         val chatHistory = buildHistory(historyMessages)
