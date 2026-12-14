@@ -178,7 +178,6 @@ class LocalCraftyRepository(
                     text = entity.text,
                     source = entity.source,
                     matchedQuestion = entity.matchedQuestion,
-                    imagePath = entity.imagePath,
                     createdAt = Timestamp(Date(entity.createdAtMillis))
                 )
             }
@@ -271,15 +270,11 @@ class LocalCraftyRepository(
         role: MessageRole,
         text: String,
         source: MessageSource,
-        matchedQuestion: String?,
-        imagePath: String?
+        matchedQuestion: String?
     ): Result<Unit> = try {
         val cleanText = text.trim().take(16000)
         val cleanMatched = matchedQuestion?.trim()?.takeIf { it.isNotBlank() }?.take(300)
-        val cleanImagePath = imagePath?.trim()?.takeIf { it.isNotBlank() }
-        require(cleanText.isNotEmpty() || cleanImagePath != null) {
-            "Message text or image cannot be empty."
-        }
+        require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
         dao.insertMessage(
             LocalChatMessageEntity(
                 id = UUID.randomUUID().toString(),
@@ -288,7 +283,6 @@ class LocalCraftyRepository(
                 text = cleanText,
                 source = source.name,
                 matchedQuestion = cleanMatched,
-                imagePath = cleanImagePath,
                 createdAtMillis = System.currentTimeMillis()
             )
         )

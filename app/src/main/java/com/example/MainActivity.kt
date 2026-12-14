@@ -122,7 +122,6 @@ fun AppContent() {
                     auth = null
                 )
                 CraftyViewModel(
-                    application = app,
                     repository = LocalCraftyRepository(
                         dao = localDao,
                         profileKey = guestSession.profileKey

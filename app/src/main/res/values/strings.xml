@@ -22,9 +22,4 @@
     <string name="match_mode_label">Matching Style</string>
     <string name="sign_out">Sign out</string>
     <string name="switch_profile">Switch Profile</string>
-    <string name="attach_photo_desc">Upload photo</string>
-    <string name="remove_photo_desc">Remove photo</string>
-    <string name="attached_image_desc">Uploaded photo</string>
-    <string name="photo_attached_label">Photo attached</string>
-    <string name="photo_attached_hint">Type a question or tap send</string>
 </resources>

@@ -24,8 +24,7 @@ interface CraftyDataSource {
         role: MessageRole,
         text: String,
         source: MessageSource,
-        matchedQuestion: String? = null,
-        imagePath: String? = null
+        matchedQuestion: String? = null
     ): Result<Unit>
     suspend fun clearChatHistory(): Result<Unit>
 }

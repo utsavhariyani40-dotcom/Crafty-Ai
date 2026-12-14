@@ -204,7 +204,6 @@ class CraftyAiEngine {
         userPrompt: String,
         historyMessages: List<ChatMessage>,
         rules: List<CustomRule>,
-        imageBytes: ByteArray? = null,
         onChunk: (String) -> Unit
     ): String {
         val firebaseReady = try {
@@ -223,20 +222,8 @@ class CraftyAiEngine {
         val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
         val (primary, fallback) = resolveModels(activeRules)
         val chatHistory = buildHistory(historyMessages)
-        val effectivePrompt = userPrompt.trim().ifBlank {
-            "Look at this image carefully and explain or answer clearly."
-        }
-        val groundedPrompt = if (imageBytes != null && userPrompt.isBlank()) {
-            effectivePrompt
-        } else {
-            buildTurnPrompt(effectivePrompt, activeRules)
-        }
-        val turnContent = content("user") {
-            if (imageBytes != null) {
-                inlineData(imageBytes, "image/jpeg")
-            }
-            text(groundedPrompt)
-        }
+        val groundedPrompt = buildTurnPrompt(userPrompt, activeRules)
+        val turnContent = content("user") { text(groundedPrompt) }
 
         return runWithFallback(primary, fallback) { model ->
             val responseFlow = if (chatHistory.isEmpty()) {
@@ -268,7 +255,7 @@ class CraftyAiEngine {
     private fun buildHistory(messages: List<ChatMessage>): List<Content> {
         val filtered = messages
             .takeLast(16)
-            .filter { it.text.isNotBlank() || !it.imagePath.isNullOrBlank() }
+            .filter { it.text.isNotBlank() }
 
         val result = mutableListOf<Content>()
         var expectedRole = MessageRole.USER
@@ -277,14 +264,8 @@ class CraftyAiEngine {
             if (role != expectedRole) {
                 continue
             }
-            val historyText = when {
-                msg.text.isNotBlank() && !msg.imagePath.isNullOrBlank() ->
-                    "[User attached a photo] ${msg.text}"
-                msg.text.isNotBlank() -> msg.text
-                else -> "[User attached a photo]"
-            }
             result += content(if (role == MessageRole.USER) "user" else "model") {
-                text(historyText)
+                text(msg.text)
             }
             expectedRole = if (expectedRole == MessageRole.USER) MessageRole.MODEL else MessageRole.USER
         }

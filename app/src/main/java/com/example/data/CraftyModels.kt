@@ -84,7 +84,6 @@ data class ChatMessage(
     val text: String = "",
     val source: String = MessageSource.USER.name,
     val matchedQuestion: String? = null,
-    val imagePath: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun parsedRole(): MessageRole = MessageRole.fromRaw(role)

@@ -214,8 +214,7 @@ class CraftyRepository(
         role: MessageRole,
         text: String,
         source: MessageSource,
-        matchedQuestion: String?,
-        imagePath: String?
+        matchedQuestion: String?
     ): Result<Unit> {
         val cleanText = text.trim().take(16000)
         val cleanMatched = matchedQuestion?.trim()?.takeIf { it.isNotBlank() }?.take(300)
