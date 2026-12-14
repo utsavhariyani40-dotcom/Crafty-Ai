@@ -85,48 +85,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
 /**
  * Ensures a valid Firebase App Check token is available before Firebase AI Logic's
- * internal 10-second HeaderProvider timeout runs. In Release builds, warms up reCAPTCHA
- * and surfaces the underlying App Check error instead of letting the SDK send a dummy token.
+ * internal 10-second HeaderProvider timeout runs. Avoids calling getAppCheckToken(true)
+ * back-to-back on failure so Firebase App Check's RetryManager does not mask the real
+ * underlying error with "Too many attempts.".
  */
 suspend fun ensureAppCheckTokenReady() {
     if (BuildConfig.DEBUG) return
 
     val app = FirebaseApp.getInstance()
     val siteKey = resolveRecaptchaSiteKey(app.applicationContext)
-        ?: throw IllegalStateException("Missing recaptcha_site_key configuration in APK.")
+    if (siteKey.isNullOrBlank()) {
+        throw IllegalStateException("Missing recaptcha_site_key configuration in APK.")
+    }
 
     val appCheck = FirebaseAppCheck.getInstance(app)
-    val firstAttempt = try {
+    try {
         val token = withTimeout(APP_CHECK_FETCH_TIMEOUT_MS) {
             appCheck.getAppCheckToken(false).await()
         }
         if (token.token.isBlank()) {
-            Result.failure(IllegalStateException("App Check returned an empty token."))
-        } else {
-            Result.success(token)
-        }
-    } catch (e: TimeoutCancellationException) {
-        Result.failure(e)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
-    }
-
-    if (firstAttempt.isSuccess) return
-
-    val firstError = firstAttempt.exceptionOrNull()
-    Log.w(TAG, "Initial App Check token failed; retrying with forceRefresh=true", firstError)
-    appCheck.installAppCheckProviderFactory(
-        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-    )
-
-    try {
-        val refreshed = withTimeout(APP_CHECK_FETCH_TIMEOUT_MS) {
-            appCheck.getAppCheckToken(true).await()
-        }
-        if (refreshed.token.isBlank()) {
-            throw IllegalStateException("App Check returned an empty refreshed token.")
+            throw IllegalStateException("App Check returned an empty token.")
         }
     } catch (e: TimeoutCancellationException) {
         throw IllegalStateException(
@@ -136,9 +114,10 @@ suspend fun ensureAppCheckTokenReady() {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        Log.e(TAG, "App Check token fetch failed", e)
         val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "unknown error"
         throw IllegalStateException(
-            "App Check attestation error (${e.javaClass.simpleName}): $detail",
+            "App Check error (${e.javaClass.simpleName}): $detail",
             e
         )
     }
