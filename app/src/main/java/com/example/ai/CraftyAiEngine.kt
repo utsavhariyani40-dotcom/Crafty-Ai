@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.ChatMessage
 import com.example.data.CustomRule
@@ -198,6 +199,7 @@ class CraftyAiEngine {
         userPrompt: String,
         historyMessages: List<ChatMessage>,
         rules: List<CustomRule>,
+        imageBitmap: Bitmap? = null,
         onChunk: (String) -> Unit
     ): String {
         val firebaseReady = try {
@@ -215,13 +217,26 @@ class CraftyAiEngine {
         val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
         val (primary, fallback) = resolveModels(activeRules)
         val chatHistory = buildHistory(historyMessages)
-        val groundedPrompt = buildTurnPrompt(userPrompt, activeRules)
+        val effectivePrompt = userPrompt.trim().ifBlank {
+            "Look at this image carefully and explain or answer clearly."
+        }
+        val groundedPrompt = if (imageBitmap != null && userPrompt.isBlank()) {
+            effectivePrompt
+        } else {
+            buildTurnPrompt(effectivePrompt, activeRules)
+        }
+        val turnContent = content("user") {
+            if (imageBitmap != null) {
+                image(imageBitmap)
+            }
+            text(groundedPrompt)
+        }
 
         return runWithFallback(primary, fallback) { model ->
             val chat = model.startChat(history = chatHistory)
             val accumulated = StringBuilder()
             var lastEmitMs = 0L
-            chat.sendMessageStream(groundedPrompt).collect { chunk ->
+            chat.sendMessageStream(turnContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
@@ -243,14 +258,20 @@ class CraftyAiEngine {
     private fun buildHistory(messages: List<ChatMessage>): List<Content> {
         return messages
             .takeLast(16)
-            .filter { it.text.isNotBlank() }
+            .filter { it.text.isNotBlank() || !it.imagePath.isNullOrBlank() }
             .map { msg ->
                 val roleName = when (msg.parsedRole()) {
                     MessageRole.USER -> "user"
                     MessageRole.MODEL -> "model"
                 }
+                val historyText = when {
+                    msg.text.isNotBlank() && !msg.imagePath.isNullOrBlank() ->
+                        "[User attached a photo] ${msg.text}"
+                    msg.text.isNotBlank() -> msg.text
+                    else -> "[User attached a photo]"
+                }
                 content(roleName) {
-                    text(msg.text)
+                    text(historyText)
                 }
             }
     }

@@ -1,8 +1,15 @@
 package com.example.ui
 
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,7 +34,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,11 +59,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -67,6 +82,7 @@ import com.example.data.ChatMessage
 import com.example.data.CustomRule
 import com.example.data.MessageRole
 import com.example.data.UiState
+import com.example.data.local.ChatImageStore
 import kotlinx.coroutines.delay
 
 private val UserBubbleShape = RoundedCornerShape(
@@ -92,16 +108,33 @@ fun ChatScreen(
     streamingReply: String?,
     isGenerating: Boolean,
     aiError: String?,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, Uri?) -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onCopyText: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
+    var pendingImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
 
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingImageUri = uri
+        }
+    }
+
+    val pendingPreviewBitmap by produceState<Bitmap?>(initialValue = null, key1 = pendingImageUri) {
+        value = pendingImageUri?.let { uri ->
+            ChatImageStore.loadPreviewBitmap(context, uri)
+        }
+    }
+
+    val canSend = (inputText.isNotBlank() || pendingImageUri != null) && !isGenerating
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
 
     // Animate smoothly only when discrete message items are added
@@ -268,13 +301,114 @@ fun ChatScreen(
                         thickness = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
+
+                    AnimatedVisibility(visible = pendingImageUri != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                            RoundedCornerShape(10.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val previewBmp = pendingPreviewBitmap
+                                    if (previewBmp != null) {
+                                        Image(
+                                            bitmap = previewBmp.asImageBitmap(),
+                                            contentDescription = stringResource(id = R.string.attached_image_desc),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(id = R.string.photo_attached_label),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = stringResource(id = R.string.photo_attached_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { pendingImageUri = null },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("remove_selected_image_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(id = R.string.remove_photo_desc),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        IconButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !isGenerating,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("attach_image_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = stringResource(id = R.string.attach_photo_desc),
+                                tint = if (!isGenerating) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                }
+                            )
+                        }
+
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
@@ -299,10 +433,12 @@ fun ChatScreen(
                             ),
                             keyboardActions = KeyboardActions(
                                 onSend = {
-                                    if (inputText.isNotBlank() && !isGenerating) {
+                                    if (canSend) {
                                         val textToSend = inputText
+                                        val imageToSend = pendingImageUri
                                         inputText = ""
-                                        onSendMessage(textToSend)
+                                        pendingImageUri = null
+                                        onSendMessage(textToSend, imageToSend)
                                     }
                                 }
                             ),
@@ -313,13 +449,15 @@ fun ChatScreen(
 
                         FilledIconButton(
                             onClick = {
-                                if (inputText.isNotBlank() && !isGenerating) {
+                                if (canSend) {
                                     val textToSend = inputText
+                                    val imageToSend = pendingImageUri
                                     inputText = ""
-                                    onSendMessage(textToSend)
+                                    pendingImageUri = null
+                                    onSendMessage(textToSend, imageToSend)
                                 }
                             },
-                            enabled = inputText.isNotBlank() && !isGenerating,
+                            enabled = canSend,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -449,10 +587,45 @@ private fun ChatMessageRow(
                     Spacer(modifier = Modifier.height(2.dp))
                 }
 
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge
-                )
+                val attachedImagePath = message.imagePath
+                if (!attachedImagePath.isNullOrBlank()) {
+                    val bubbleBitmap by produceState<Bitmap?>(
+                        initialValue = null,
+                        key1 = attachedImagePath
+                    ) {
+                        value = ChatImageStore.loadBitmapFromPath(
+                            path = attachedImagePath,
+                            maxDimensionPx = 640
+                        )
+                    }
+                    val loadedBmp = bubbleBitmap
+                    if (loadedBmp != null) {
+                        Image(
+                            bitmap = loadedBmp.asImageBitmap(),
+                            contentDescription = stringResource(id = R.string.attached_image_desc),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .widthIn(max = 260.dp)
+                                .heightIn(max = 220.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                        )
+                        if (message.text.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                    }
+                }
+
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
             }
         }
     }

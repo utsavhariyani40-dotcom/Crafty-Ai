@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.ChatMessage
 import com.example.data.CraftyDataSource
 import com.example.data.CustomRule
@@ -44,6 +46,7 @@ data class LocalChatMessageEntity(
     val text: String,
     val source: String,
     val matchedQuestion: String?,
+    val imagePath: String? = null,
     val createdAtMillis: Long
 )
 
@@ -116,7 +119,7 @@ interface LocalCraftyDao {
 
 @Database(
     entities = [LocalCustomRuleEntity::class, LocalChatMessageEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CraftyLocalDatabase : RoomDatabase() {
@@ -126,13 +129,19 @@ abstract class CraftyLocalDatabase : RoomDatabase() {
         @Volatile
         private var instance: CraftyLocalDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_chat_messages ADD COLUMN imagePath TEXT")
+            }
+        }
+
         fun getInstance(context: Context): CraftyLocalDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     CraftyLocalDatabase::class.java,
                     "crafty_local_db"
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
         }
     }
@@ -169,6 +178,7 @@ class LocalCraftyRepository(
                     text = entity.text,
                     source = entity.source,
                     matchedQuestion = entity.matchedQuestion,
+                    imagePath = entity.imagePath,
                     createdAt = Timestamp(Date(entity.createdAtMillis))
                 )
             }
@@ -261,11 +271,15 @@ class LocalCraftyRepository(
         role: MessageRole,
         text: String,
         source: MessageSource,
-        matchedQuestion: String?
+        matchedQuestion: String?,
+        imagePath: String?
     ): Result<Unit> = try {
         val cleanText = text.trim().take(16000)
         val cleanMatched = matchedQuestion?.trim()?.takeIf { it.isNotBlank() }?.take(300)
-        require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+        val cleanImagePath = imagePath?.trim()?.takeIf { it.isNotBlank() }
+        require(cleanText.isNotEmpty() || cleanImagePath != null) {
+            "Message text or image cannot be empty."
+        }
         dao.insertMessage(
             LocalChatMessageEntity(
                 id = UUID.randomUUID().toString(),
@@ -274,6 +288,7 @@ class LocalCraftyRepository(
                 text = cleanText,
                 source = source.name,
                 matchedQuestion = cleanMatched,
+                imagePath = cleanImagePath,
                 createdAtMillis = System.currentTimeMillis()
             )
         )

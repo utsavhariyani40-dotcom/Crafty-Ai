@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.app.Application
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +17,7 @@ import com.example.data.MessageRole
 import com.example.data.MessageSource
 import com.example.data.RuleMatchMode
 import com.example.data.UiState
+import com.example.data.local.ChatImageStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -32,6 +35,7 @@ private const val TAG = "CraftyViewModel"
 private const val STOP_TIMEOUT_MILLIS = 5000L
 
 class CraftyViewModel(
+    private val application: Application,
     private val repository: CraftyDataSource,
     private val globalRulesRepository: GlobalCustomRulesRepository,
     private val adminSecurityManager: AdminSecurityManager,
@@ -101,6 +105,7 @@ class CraftyViewModel(
 
     private var isSessionPasswordUnlocked = false
     private var lastFailedPrompt: String? = null
+    private var lastFailedImagePath: String? = null
     private var generationJob: Job? = null
 
     init {
@@ -222,21 +227,34 @@ class CraftyViewModel(
         }
     }
 
-    fun sendMessage(rawPrompt: String) {
+    fun sendMessage(rawPrompt: String, imageUri: Uri? = null) {
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || _isGenerating.value) return
+        if ((prompt.isEmpty() && imageUri == null) || _isGenerating.value) return
 
         val rules = (customRulesState.value as? UiState.Success)?.data ?: emptyList()
         val historySnapshot = (messagesState.value as? UiState.Success)?.data ?: emptyList()
 
         _aiError.value = null
         lastFailedPrompt = null
+        lastFailedImagePath = null
 
         generationJob = viewModelScope.launch {
+            var savedImagePath: String? = null
+            if (imageUri != null) {
+                val compressResult = ChatImageStore.saveCompressedImage(application, imageUri)
+                if (compressResult.isFailure) {
+                    _aiError.value = compressResult.exceptionOrNull()?.localizedMessage
+                        ?: "Could not prepare the selected photo."
+                    return@launch
+                }
+                savedImagePath = compressResult.getOrNull()
+            }
+
             val saveUserResult = repository.addChatMessage(
                 role = MessageRole.USER,
                 text = prompt,
-                source = MessageSource.USER
+                source = MessageSource.USER,
+                imagePath = savedImagePath
             )
             if (saveUserResult.isFailure) {
                 val err = saveUserResult.exceptionOrNull()
@@ -244,42 +262,63 @@ class CraftyViewModel(
                 return@launch
             }
 
-            // 1. Check instant local Custom Q&A match first
-            val localMatch = aiEngine.matchLocalRule(prompt, rules)
-            if (localMatch != null) {
-                val saveRuleReply = repository.addChatMessage(
-                    role = MessageRole.MODEL,
-                    text = localMatch.answer,
-                    source = MessageSource.RULE,
-                    matchedQuestion = localMatch.question
-                )
-                if (saveRuleReply.isFailure) {
-                    _aiError.value = saveRuleReply.exceptionOrNull()?.localizedMessage
-                        ?: "Matched custom Q&A, but failed to save reply."
+            // 1. Check instant local Custom Q&A match first for text-only messages
+            if (savedImagePath == null) {
+                val localMatch = aiEngine.matchLocalRule(prompt, rules)
+                if (localMatch != null) {
+                    val saveRuleReply = repository.addChatMessage(
+                        role = MessageRole.MODEL,
+                        text = localMatch.answer,
+                        source = MessageSource.RULE,
+                        matchedQuestion = localMatch.question
+                    )
+                    if (saveRuleReply.isFailure) {
+                        _aiError.value = saveRuleReply.exceptionOrNull()?.localizedMessage
+                            ?: "Matched custom Q&A, but failed to save reply."
+                    }
+                    return@launch
                 }
-                return@launch
             }
 
-            // 2. Otherwise stream reply from Crafty AI (with SMART rules injected in system prompt)
+            // 2. Otherwise stream reply from Crafty AI (supporting optional compressed photo)
             _isGenerating.value = true
             _streamingReply.value = ""
+            val aiBitmap = if (savedImagePath != null) {
+                ChatImageStore.loadBitmapFromPath(savedImagePath)
+            } else {
+                null
+            }
             try {
+                if (savedImagePath != null && aiBitmap == null) {
+                    lastFailedPrompt = prompt
+                    lastFailedImagePath = savedImagePath
+                    _aiError.value = "Could not load photo for AI analysis. Please try again."
+                    return@launch
+                }
                 val replyText = aiEngine.streamCraftyReply(
                     userPrompt = prompt,
                     historyMessages = historySnapshot,
                     rules = rules,
+                    imageBitmap = aiBitmap,
                     onChunk = { accumulated ->
                         _streamingReply.value = accumulated
                     }
                 )
                 if (replyText.isBlank()) {
                     lastFailedPrompt = prompt
+                    lastFailedImagePath = savedImagePath
                     _aiError.value = "Returned an empty response. Please try again."
                 } else {
-                    val matchedSmartRule = rules.firstOrNull { rule ->
-                        rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
+                    val matchedSmartRule = if (savedImagePath == null) {
+                        rules.firstOrNull { rule ->
+                            rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
+                        }
+                    } else {
+                        null
                     }
-                    val matchedBuiltIn = matchedSmartRule == null && aiEngine.isBuiltInCreatorReply(replyText)
+                    val matchedBuiltIn = savedImagePath == null &&
+                        matchedSmartRule == null &&
+                        aiEngine.isBuiltInCreatorReply(replyText)
                     val saveAiResult = repository.addChatMessage(
                         role = MessageRole.MODEL,
                         text = replyText,
@@ -295,14 +334,19 @@ class CraftyViewModel(
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI request timed out", e)
                 lastFailedPrompt = prompt
+                lastFailedImagePath = savedImagePath
                 _aiError.value = "Response took too long. Tap retry to try again."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI generation failed", e)
                 lastFailedPrompt = prompt
+                lastFailedImagePath = savedImagePath
                 _aiError.value = e.localizedMessage ?: "AI failed to respond."
             } finally {
+                if (aiBitmap != null && !aiBitmap.isRecycled) {
+                    aiBitmap.recycle()
+                }
                 _streamingReply.value = null
                 _isGenerating.value = false
             }
@@ -310,8 +354,11 @@ class CraftyViewModel(
     }
 
     fun retryLastFailedPrompt() {
-        val prompt = lastFailedPrompt ?: return
+        val prompt = lastFailedPrompt
+        val imagePath = lastFailedImagePath
+        if (prompt == null && imagePath == null) return
         if (_isGenerating.value) return
+        val effectivePrompt = prompt.orEmpty()
         val rules = (customRulesState.value as? UiState.Success)?.data ?: emptyList()
         val historySnapshot = (messagesState.value as? UiState.Success)?.data ?: emptyList()
         _aiError.value = null
@@ -319,21 +366,38 @@ class CraftyViewModel(
         generationJob = viewModelScope.launch {
             _isGenerating.value = true
             _streamingReply.value = ""
+            val aiBitmap = if (imagePath != null) {
+                ChatImageStore.loadBitmapFromPath(imagePath)
+            } else {
+                null
+            }
             try {
+                if (imagePath != null && aiBitmap == null) {
+                    _aiError.value = "Could not load photo for retry."
+                    return@launch
+                }
                 val replyText = aiEngine.streamCraftyReply(
-                    userPrompt = prompt,
+                    userPrompt = effectivePrompt,
                     historyMessages = historySnapshot,
                     rules = rules,
+                    imageBitmap = aiBitmap,
                     onChunk = { accumulated -> _streamingReply.value = accumulated }
                 )
                 if (replyText.isBlank()) {
                     _aiError.value = "Returned an empty response."
                 } else {
                     lastFailedPrompt = null
-                    val matchedSmartRule = rules.firstOrNull { rule ->
-                        rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
+                    lastFailedImagePath = null
+                    val matchedSmartRule = if (imagePath == null) {
+                        rules.firstOrNull { rule ->
+                            rule.enabled && aiEngine.isAnswerMatchingRule(replyText, rule)
+                        }
+                    } else {
+                        null
                     }
-                    val matchedBuiltIn = matchedSmartRule == null && aiEngine.isBuiltInCreatorReply(replyText)
+                    val matchedBuiltIn = imagePath == null &&
+                        matchedSmartRule == null &&
+                        aiEngine.isBuiltInCreatorReply(replyText)
                     repository.addChatMessage(
                         role = MessageRole.MODEL,
                         text = replyText,
@@ -351,6 +415,9 @@ class CraftyViewModel(
                 Log.e(TAG, "AI retry failed", e)
                 _aiError.value = e.localizedMessage ?: "AI failed to respond."
             } finally {
+                if (aiBitmap != null && !aiBitmap.isRecycled) {
+                    aiBitmap.recycle()
+                }
                 _streamingReply.value = null
                 _isGenerating.value = false
             }
@@ -437,7 +504,9 @@ class CraftyViewModel(
             _isGenerating.value = false
             _aiError.value = null
             lastFailedPrompt = null
+            lastFailedImagePath = null
             val result = repository.clearChatHistory()
+            ChatImageStore.deleteAllImages(application)
             if (result.isSuccess) {
                 _statusMessage.value = "Chat cleared"
             } else {
