@@ -77,6 +77,13 @@ object ChatImageStore {
         }.getOrNull()
     }
 
+    suspend fun readImageBytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(path)
+            if (file.exists() && file.length() > 0L) file.readBytes() else null
+        }.getOrNull()
+    }
+
     suspend fun deleteImageFile(path: String?) = withContext(Dispatchers.IO) {
         if (path.isNullOrBlank()) return@withContext
         runCatching {

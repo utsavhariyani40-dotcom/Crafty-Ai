@@ -1,6 +1,5 @@
 package com.example.ai
 
-import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.ChatMessage
 import com.example.data.CustomRule
@@ -15,6 +14,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -23,6 +23,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 private const val TAG = "CraftyAiEngine"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
@@ -199,7 +203,7 @@ class CraftyAiEngine {
         userPrompt: String,
         historyMessages: List<ChatMessage>,
         rules: List<CustomRule>,
-        imageBitmap: Bitmap? = null,
+        imageBytes: ByteArray? = null,
         onChunk: (String) -> Unit
     ): String {
         val firebaseReady = try {
@@ -220,23 +224,27 @@ class CraftyAiEngine {
         val effectivePrompt = userPrompt.trim().ifBlank {
             "Look at this image carefully and explain or answer clearly."
         }
-        val groundedPrompt = if (imageBitmap != null && userPrompt.isBlank()) {
+        val groundedPrompt = if (imageBytes != null && userPrompt.isBlank()) {
             effectivePrompt
         } else {
             buildTurnPrompt(effectivePrompt, activeRules)
         }
         val turnContent = content("user") {
-            if (imageBitmap != null) {
-                image(imageBitmap)
+            if (imageBytes != null) {
+                inlineData(imageBytes, "image/jpeg")
             }
             text(groundedPrompt)
         }
 
         return runWithFallback(primary, fallback) { model ->
-            val chat = model.startChat(history = chatHistory)
+            val responseFlow = if (chatHistory.isEmpty()) {
+                model.generateContentStream(turnContent)
+            } else {
+                model.startChat(history = chatHistory).sendMessageStream(turnContent)
+            }
             val accumulated = StringBuilder()
             var lastEmitMs = 0L
-            chat.sendMessageStream(turnContent).collect { chunk ->
+            responseFlow.collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
@@ -256,24 +264,32 @@ class CraftyAiEngine {
     }
 
     private fun buildHistory(messages: List<ChatMessage>): List<Content> {
-        return messages
+        val filtered = messages
             .takeLast(16)
             .filter { it.text.isNotBlank() || !it.imagePath.isNullOrBlank() }
-            .map { msg ->
-                val roleName = when (msg.parsedRole()) {
-                    MessageRole.USER -> "user"
-                    MessageRole.MODEL -> "model"
-                }
-                val historyText = when {
-                    msg.text.isNotBlank() && !msg.imagePath.isNullOrBlank() ->
-                        "[User attached a photo] ${msg.text}"
-                    msg.text.isNotBlank() -> msg.text
-                    else -> "[User attached a photo]"
-                }
-                content(roleName) {
-                    text(historyText)
-                }
+
+        val result = mutableListOf<Content>()
+        var expectedRole = MessageRole.USER
+        for (msg in filtered) {
+            val role = msg.parsedRole()
+            if (role != expectedRole) {
+                continue
             }
+            val historyText = when {
+                msg.text.isNotBlank() && !msg.imagePath.isNullOrBlank() ->
+                    "[User attached a photo] ${msg.text}"
+                msg.text.isNotBlank() -> msg.text
+                else -> "[User attached a photo]"
+            }
+            result += content(if (role == MessageRole.USER) "user" else "model") {
+                text(historyText)
+            }
+            expectedRole = if (expectedRole == MessageRole.USER) MessageRole.MODEL else MessageRole.USER
+        }
+        if (expectedRole == MessageRole.MODEL && result.isNotEmpty()) {
+            result.removeAt(result.lastIndex)
+        }
+        return result
     }
 
     private fun buildTurnPrompt(userPrompt: String, activeRules: List<CustomRule>): String {
@@ -326,6 +342,31 @@ class CraftyAiEngine {
             .trim()
     }
 
+    fun formatAiError(error: Throwable): String {
+        val causes = generateSequence(error) { it.cause }.toList()
+        if (causes.any { it is UnknownHostException || it is ConnectException || it is NoRouteToHostException }) {
+            return "No internet connection. Check Wi-Fi or mobile data and tap Retry."
+        }
+        if (causes.any { it is SocketTimeoutException || it is TimeoutCancellationException }) {
+            return "Response took too long. Tap Retry to try again."
+        }
+        if (error is UnknownException) {
+            val deepest = causes.lastOrNull { it !== error } ?: error.cause
+            if (deepest != null) {
+                val name = deepest.javaClass.simpleName
+                val detail = deepest.localizedMessage?.takeIf {
+                    it.isNotBlank() && it != "Something unexpected happened."
+                }
+                return if (detail != null) {
+                    "AI error ($name): $detail"
+                } else {
+                    "AI error ($name). Please tap Retry."
+                }
+            }
+        }
+        return error.localizedMessage?.takeIf { it.isNotBlank() } ?: "AI failed to respond."
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
@@ -337,6 +378,17 @@ class CraftyAiEngine {
             }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        if (e is UnknownException) {
+            val causes = generateSequence<Throwable>(e) { it.cause }.toList()
+            if (causes.any { it is UnknownHostException || it is ConnectException || it is NoRouteToHostException }) {
+                return false
+            }
+            val combinedMsg = causes.mapNotNull { it.message }.joinToString(" ").lowercase()
+            if ("app check" in combinedMsg || "recaptcha" in combinedMsg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMsg)) {
+                return false
+            }
+            return true
         }
         return false
     }

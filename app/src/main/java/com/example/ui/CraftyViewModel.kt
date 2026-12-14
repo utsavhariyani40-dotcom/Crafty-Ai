@@ -319,13 +319,13 @@ class CraftyViewModel(
             // 2. Otherwise stream reply from Crafty AI (supporting optional compressed photo)
             _isGenerating.value = true
             _streamingReply.value = ""
-            val aiBitmap = if (savedImagePath != null) {
-                ChatImageStore.loadBitmapFromPath(savedImagePath)
+            val imageBytes = if (savedImagePath != null) {
+                ChatImageStore.readImageBytes(savedImagePath)
             } else {
                 null
             }
             try {
-                if (savedImagePath != null && aiBitmap == null) {
+                if (savedImagePath != null && imageBytes == null) {
                     lastFailedPrompt = prompt
                     lastFailedImagePath = savedImagePath
                     _aiError.value = "Could not load photo for AI analysis. Please try again."
@@ -335,7 +335,7 @@ class CraftyViewModel(
                     userPrompt = prompt,
                     historyMessages = historySnapshot,
                     rules = rules,
-                    imageBitmap = aiBitmap,
+                    imageBytes = imageBytes,
                     onChunk = { accumulated ->
                         _streamingReply.value = accumulated
                     }
@@ -378,11 +378,8 @@ class CraftyViewModel(
                 Log.e(TAG, "AI generation failed", e)
                 lastFailedPrompt = prompt
                 lastFailedImagePath = savedImagePath
-                _aiError.value = e.localizedMessage ?: "AI failed to respond."
+                _aiError.value = aiEngine.formatAiError(e)
             } finally {
-                if (aiBitmap != null && !aiBitmap.isRecycled) {
-                    aiBitmap.recycle()
-                }
                 _streamingReply.value = null
                 _isGenerating.value = false
             }
@@ -402,13 +399,13 @@ class CraftyViewModel(
         generationJob = viewModelScope.launch {
             _isGenerating.value = true
             _streamingReply.value = ""
-            val aiBitmap = if (imagePath != null) {
-                ChatImageStore.loadBitmapFromPath(imagePath)
+            val imageBytes = if (imagePath != null) {
+                ChatImageStore.readImageBytes(imagePath)
             } else {
                 null
             }
             try {
-                if (imagePath != null && aiBitmap == null) {
+                if (imagePath != null && imageBytes == null) {
                     _aiError.value = "Could not load photo for retry."
                     return@launch
                 }
@@ -416,7 +413,7 @@ class CraftyViewModel(
                     userPrompt = effectivePrompt,
                     historyMessages = historySnapshot,
                     rules = rules,
-                    imageBitmap = aiBitmap,
+                    imageBytes = imageBytes,
                     onChunk = { accumulated -> _streamingReply.value = accumulated }
                 )
                 if (replyText.isBlank()) {
@@ -449,11 +446,8 @@ class CraftyViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI retry failed", e)
-                _aiError.value = e.localizedMessage ?: "AI failed to respond."
+                _aiError.value = aiEngine.formatAiError(e)
             } finally {
-                if (aiBitmap != null && !aiBitmap.isRecycled) {
-                    aiBitmap.recycle()
-                }
                 _streamingReply.value = null
                 _isGenerating.value = false
             }
