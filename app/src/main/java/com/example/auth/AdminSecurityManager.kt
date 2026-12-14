@@ -5,7 +5,6 @@ import android.util.Base64
 import android.util.Log
 import com.example.data.AdminLockState
 import com.example.data.AdminSecurityConfig
-import com.example.data.AdminSyncStatus
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
 import com.google.firebase.auth.FirebaseAuth
@@ -51,45 +50,6 @@ class AdminSecurityManager(
 
     val isCloudAdminActive: Boolean
         get() = isCloudConfigured && isSignedInAsAdmin()
-
-    fun currentSyncStatus(): AdminSyncStatus {
-        val user = auth?.currentUser
-        if (!isCloudConfigured || user == null) {
-            return AdminSyncStatus.NotSignedIn
-        }
-        val email = user.email.orEmpty()
-        return if (email.equals(ADMIN_EMAIL, ignoreCase = true)) {
-            AdminSyncStatus.Synced(email)
-        } else {
-            AdminSyncStatus.WrongAccount(email)
-        }
-    }
-
-    suspend fun syncLocalVerifierToCloudIfMissing() {
-        if (!isCloudAdminActive) return
-        val local = loadLocalVerifier() ?: return
-        val uid = auth?.currentUser?.uid ?: return
-        try {
-            val docRef = db!!.collection(CONFIG_COLLECTION).document(SECURITY_DOC_ID)
-            val existing = docRef.get(Source.SERVER).await()
-            if (!existing.exists()) {
-                docRef.set(
-                    mapOf(
-                        "salt" to local.first,
-                        "passwordHash" to local.second,
-                        "iterations" to local.third,
-                        "updatedBy" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not sync local verifier to cloud", e)
-        }
-    }
 
     suspend fun evaluateLockState(): AdminLockState {
         if (isCloudAdminActive) {

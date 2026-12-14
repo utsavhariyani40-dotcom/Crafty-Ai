@@ -99,9 +99,6 @@ class CraftyViewModel(
     private val _isSavingRule = MutableStateFlow(false)
     val isSavingRule: StateFlow<Boolean> = _isSavingRule.asStateFlow()
 
-    private val _isPublishingLocalRules = MutableStateFlow(false)
-    val isPublishingLocalRules: StateFlow<Boolean> = _isPublishingLocalRules.asStateFlow()
-
     private var isSessionPasswordUnlocked = false
     private var lastFailedPrompt: String? = null
     private var generationJob: Job? = null
@@ -112,26 +109,13 @@ class CraftyViewModel(
 
     fun refreshAdminState() {
         if (isSessionPasswordUnlocked) {
-            _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
+            _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
             return
         }
         viewModelScope.launch {
             _adminAuthError.value = null
             _adminLockState.value = AdminLockState.Checking
             _adminLockState.value = adminSecurityManager.evaluateLockState()
-        }
-    }
-
-    fun onAdminGoogleAuthStateChanged() {
-        viewModelScope.launch {
-            if (isSessionPasswordUnlocked) {
-                if (adminSecurityManager.isCloudAdminActive) {
-                    adminSecurityManager.syncLocalVerifierToCloudIfMissing()
-                }
-                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
-            } else {
-                _adminLockState.value = adminSecurityManager.evaluateLockState()
-            }
         }
     }
 
@@ -160,7 +144,7 @@ class CraftyViewModel(
             _isVerifyingAdmin.value = false
             if (result.isSuccess) {
                 isSessionPasswordUnlocked = true
-                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
+                _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
                 _statusMessage.value = "Admin password set and unlocked"
             } else {
                 _adminAuthError.value = result.exceptionOrNull()?.localizedMessage
@@ -184,7 +168,7 @@ class CraftyViewModel(
             if (result.isSuccess) {
                 if (result.getOrDefault(false)) {
                     isSessionPasswordUnlocked = true
-                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.currentSyncStatus())
+                    _adminLockState.value = AdminLockState.Unlocked(adminSecurityManager.isCloudAdminActive)
                     _statusMessage.value = "Admin mode unlocked"
                 } else {
                     _adminAuthError.value = "Incorrect admin password."
@@ -442,30 +426,6 @@ class CraftyViewModel(
             } else {
                 _statusMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Failed to delete rule"
-            }
-        }
-    }
-
-    fun publishLocalRulesToCloud() {
-        if (_adminLockState.value !is AdminLockState.Unlocked) {
-            _statusMessage.value = "Unlock Admin Mode with password first."
-            return
-        }
-        if (_isPublishingLocalRules.value) return
-        viewModelScope.launch {
-            _isPublishingLocalRules.value = true
-            val result = globalRulesRepository.publishLocalRulesToCloud()
-            _isPublishingLocalRules.value = false
-            if (result.isSuccess) {
-                val count = result.getOrDefault(0)
-                _statusMessage.value = if (count > 0) {
-                    "Published $count Q&A rule${if (count == 1) "" else "s"} for all phones"
-                } else {
-                    "All device rules are already synced"
-                }
-            } else {
-                _statusMessage.value = result.exceptionOrNull()?.localizedMessage
-                    ?: "Could not publish device rules to cloud"
             }
         }
     }

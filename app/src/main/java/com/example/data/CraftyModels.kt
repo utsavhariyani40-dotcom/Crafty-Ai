@@ -90,21 +90,13 @@ data class ChatMessage(
     fun parsedSource(): MessageSource = MessageSource.fromRaw(source)
 }
 
-sealed interface AdminSyncStatus {
-    data object NotSignedIn : AdminSyncStatus
-    data class WrongAccount(val email: String) : AdminSyncStatus
-    data class Synced(val email: String) : AdminSyncStatus
-}
-
 sealed interface AdminLockState {
     data object Checking : AdminLockState
     data object RequiresAdminSignIn : AdminLockState
     data class WrongAccount(val currentEmail: String) : AdminLockState
     data object NeedsInitialSetup : AdminLockState
     data object Locked : AdminLockState
-    data class Unlocked(val syncStatus: AdminSyncStatus) : AdminLockState {
-        val isCloudSynced: Boolean get() = syncStatus is AdminSyncStatus.Synced
-    }
+    data class Unlocked(val isCloudSynced: Boolean = false) : AdminLockState
     data class Error(val message: String) : AdminLockState
 }
 
