@@ -55,6 +55,8 @@ fun CraftyApp(
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val pendingImagePath by viewModel.pendingImagePath.collectAsStateWithLifecycle()
+    val isPreparingImage by viewModel.isPreparingImage.collectAsStateWithLifecycle()
 
     var showClearChatDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,6 +129,10 @@ fun CraftyApp(
                 streamingReply = streamingReply,
                 isGenerating = isGenerating,
                 aiError = aiError,
+                pendingImagePath = pendingImagePath,
+                isPreparingImage = isPreparingImage,
+                onSelectImage = viewModel::selectPendingImage,
+                onClearPendingImage = viewModel::clearPendingImage,
                 onSendMessage = viewModel::sendMessage,
                 onRetry = viewModel::retryLastFailedPrompt,
                 onDismissError = viewModel::dismissAiError,

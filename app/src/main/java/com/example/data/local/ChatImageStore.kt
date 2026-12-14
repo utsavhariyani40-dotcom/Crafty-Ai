@@ -3,9 +3,13 @@ package com.example.data.local
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -14,10 +18,11 @@ import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private const val TAG = "ChatImageStore"
+
 object ChatImageStore {
     private const val DIR_NAME = "chat_images"
     private const val MAX_STORED_DIMENSION_PX = 1024
-    private const val MAX_PREVIEW_DIMENSION_PX = 480
     private const val JPEG_QUALITY = 76
 
     private fun imageDir(context: Context): File {
@@ -30,64 +35,58 @@ object ChatImageStore {
         withContext(Dispatchers.IO) {
             runCatching {
                 val appContext = context.applicationContext
-                val decoded = decodeSampledBitmapFromUri(
-                    context = appContext,
-                    uri = sourceUri,
-                    maxDimensionPx = MAX_STORED_DIMENSION_PX
-                ) ?: error("Could not read the selected photo.")
+                val decodedBitmap = decodeUriToScaledBitmap(appContext, sourceUri, MAX_STORED_DIMENSION_PX)
+                    ?: error("Could not read the selected photo.")
 
-                val rotated = applyExifRotationIfNeeded(appContext, sourceUri, decoded)
-                val scaled = scaleDownIfNeeded(rotated, MAX_STORED_DIMENSION_PX)
-
+                val finalBitmap = scaleDownIfNeeded(decodedBitmap, MAX_STORED_DIMENSION_PX)
                 val outFile = File(imageDir(appContext), "${UUID.randomUUID()}.jpg")
                 FileOutputStream(outFile).use { stream ->
-                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) {
+                    if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) {
                         error("Failed to compress the selected photo.")
                     }
                 }
-                if (!scaled.isRecycled) {
-                    scaled.recycle()
+                if (!finalBitmap.isRecycled) {
+                    finalBitmap.recycle()
                 }
                 outFile.absolutePath
             }
         }
 
-    suspend fun loadPreviewBitmap(context: Context, sourceUri: Uri): Bitmap? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val appContext = context.applicationContext
-                val decoded = decodeSampledBitmapFromUri(
-                    context = appContext,
-                    uri = sourceUri,
-                    maxDimensionPx = MAX_PREVIEW_DIMENSION_PX
-                ) ?: return@runCatching null
-                val rotated = applyExifRotationIfNeeded(appContext, sourceUri, decoded)
-                scaleDownIfNeeded(rotated, MAX_PREVIEW_DIMENSION_PX)
-            }.getOrNull()
+    suspend fun loadBitmapFromPath(
+        path: String,
+        maxDimensionPx: Int = MAX_STORED_DIMENSION_PX
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(path)
+            if (!file.exists()) return@runCatching null
+
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(
+                    width = bounds.outWidth,
+                    height = bounds.outHeight,
+                    maxDimensionPx = maxDimensionPx
+                )
+            }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+        }.getOrNull()
+    }
+
+    suspend fun deleteImageFile(path: String?) = withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext
+        runCatching {
+            val file = File(path)
+            if (file.exists()) {
+                file.delete()
+            }
         }
-
-    suspend fun loadBitmapFromPath(path: String, maxDimensionPx: Int = MAX_STORED_DIMENSION_PX): Bitmap? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = File(path)
-                if (!file.exists()) return@runCatching null
-
-                val bounds = BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-                val options = BitmapFactory.Options().apply {
-                    inSampleSize = calculateInSampleSize(
-                        width = bounds.outWidth,
-                        height = bounds.outHeight,
-                        maxDimensionPx = maxDimensionPx
-                    )
-                }
-                BitmapFactory.decodeFile(file.absolutePath, options)
-            }.getOrNull()
-        }
+        Unit
+    }
 
     suspend fun deleteAllImages(context: Context) = withContext(Dispatchers.IO) {
         runCatching {
@@ -99,19 +98,116 @@ object ChatImageStore {
         Unit
     }
 
-    private fun decodeSampledBitmapFromUri(
+    private fun decodeUriToScaledBitmap(
         context: Context,
         uri: Uri,
         maxDimensionPx: Int
     ): Bitmap? {
+        // 1. Prefer ImageDecoder on Android 9+ (handles Photo Picker, HEIC, WEBP, and EXIF rotation)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val imageDecoderResult = runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxDimensionPx && w > 0 && h > 0) {
+                        val ratio = maxDimensionPx.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (w * ratio).roundToInt().coerceAtLeast(1),
+                            (h * ratio).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "ImageDecoder direct URI decode failed for $uri, trying temp file fallback", err)
+            }.getOrNull()
+
+            if (imageDecoderResult != null) {
+                return imageDecoderResult
+            }
+        }
+
+        // 2. Fallback: copy content URI to a temporary cache file first, then decode from disk
+        val tempFile = File.createTempFile("pick_", ".tmp", context.cacheDir)
+        return try {
+            val copied = copyUriToFile(context, uri, tempFile)
+            if (!copied || tempFile.length() <= 0L) {
+                Log.w(TAG, "Could not copy URI stream to temp file: $uri")
+                return null
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val fileDecoded = runCatching {
+                    val source = ImageDecoder.createSource(tempFile)
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val w = info.size.width
+                        val h = info.size.height
+                        val largest = max(w, h)
+                        if (largest > maxDimensionPx && w > 0 && h > 0) {
+                            val ratio = maxDimensionPx.toFloat() / largest.toFloat()
+                            decoder.setTargetSize(
+                                (w * ratio).roundToInt().coerceAtLeast(1),
+                                (h * ratio).roundToInt().coerceAtLeast(1)
+                            )
+                        }
+                    }
+                }.getOrNull()
+                if (fileDecoded != null) {
+                    return fileDecoded
+                }
+            }
+
+            decodeSampledFileWithExif(tempFile, maxDimensionPx)
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    private fun copyUriToFile(context: Context, uri: Uri, destFile: File): Boolean {
         val resolver = context.contentResolver
+
+        val streamCopied = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (streamCopied && destFile.length() > 0L) return true
+
+        val afdCopied = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.createInputStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (afdCopied && destFile.length() > 0L) return true
+
+        return runCatching {
+            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun decodeSampledFileWithExif(file: File, maxDimensionPx: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        } ?: return null
-
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         val decodeOptions = BitmapFactory.Options().apply {
@@ -121,23 +217,16 @@ object ChatImageStore {
                 maxDimensionPx = maxDimensionPx
             )
         }
-        return resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, decodeOptions)
-        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
+        return applyExifRotationFromFile(file, decoded)
     }
 
-    private fun applyExifRotationIfNeeded(
-        context: Context,
-        uri: Uri,
-        bitmap: Bitmap
-    ): Bitmap {
+    private fun applyExifRotationFromFile(file: File, bitmap: Bitmap): Bitmap {
         val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
         val rotationDegrees = when (orientation) {

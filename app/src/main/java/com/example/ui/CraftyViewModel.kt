@@ -103,10 +103,17 @@ class CraftyViewModel(
     private val _isSavingRule = MutableStateFlow(false)
     val isSavingRule: StateFlow<Boolean> = _isSavingRule.asStateFlow()
 
+    private val _pendingImagePath = MutableStateFlow<String?>(null)
+    val pendingImagePath: StateFlow<String?> = _pendingImagePath.asStateFlow()
+
+    private val _isPreparingImage = MutableStateFlow(false)
+    val isPreparingImage: StateFlow<Boolean> = _isPreparingImage.asStateFlow()
+
     private var isSessionPasswordUnlocked = false
     private var lastFailedPrompt: String? = null
     private var lastFailedImagePath: String? = null
     private var generationJob: Job? = null
+    private var prepareImageJob: Job? = null
 
     init {
         refreshAdminState()
@@ -227,29 +234,58 @@ class CraftyViewModel(
         }
     }
 
-    fun sendMessage(rawPrompt: String, imageUri: Uri? = null) {
+    fun selectPendingImage(uri: Uri) {
+        if (_isGenerating.value) return
+        prepareImageJob?.cancel()
+        val previousPath = _pendingImagePath.value
+        _pendingImagePath.value = null
+        _aiError.value = null
+        _isPreparingImage.value = true
+
+        prepareImageJob = viewModelScope.launch {
+            if (previousPath != null) {
+                ChatImageStore.deleteImageFile(previousPath)
+            }
+            val result = ChatImageStore.saveCompressedImage(application, uri)
+            if (result.isSuccess) {
+                _pendingImagePath.value = result.getOrNull()
+            } else {
+                val err = result.exceptionOrNull()
+                Log.e(TAG, "Failed to prepare selected photo: $uri", err)
+                _aiError.value = err?.localizedMessage ?: "Could not read the selected photo."
+            }
+            _isPreparingImage.value = false
+        }
+    }
+
+    fun clearPendingImage() {
+        prepareImageJob?.cancel()
+        _isPreparingImage.value = false
+        val oldPath = _pendingImagePath.value
+        _pendingImagePath.value = null
+        if (oldPath != null) {
+            viewModelScope.launch {
+                ChatImageStore.deleteImageFile(oldPath)
+            }
+        }
+    }
+
+    fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
-        if ((prompt.isEmpty() && imageUri == null) || _isGenerating.value) return
+        val savedImagePath = _pendingImagePath.value
+        if ((prompt.isEmpty() && savedImagePath == null) || _isGenerating.value || _isPreparingImage.value) {
+            return
+        }
 
         val rules = (customRulesState.value as? UiState.Success)?.data ?: emptyList()
         val historySnapshot = (messagesState.value as? UiState.Success)?.data ?: emptyList()
 
+        _pendingImagePath.value = null
         _aiError.value = null
         lastFailedPrompt = null
         lastFailedImagePath = null
 
         generationJob = viewModelScope.launch {
-            var savedImagePath: String? = null
-            if (imageUri != null) {
-                val compressResult = ChatImageStore.saveCompressedImage(application, imageUri)
-                if (compressResult.isFailure) {
-                    _aiError.value = compressResult.exceptionOrNull()?.localizedMessage
-                        ?: "Could not prepare the selected photo."
-                    return@launch
-                }
-                savedImagePath = compressResult.getOrNull()
-            }
-
             val saveUserResult = repository.addChatMessage(
                 role = MessageRole.USER,
                 text = prompt,
@@ -499,7 +535,10 @@ class CraftyViewModel(
 
     fun clearChatHistory() {
         viewModelScope.launch {
+            prepareImageJob?.cancel()
             generationJob?.cancel()
+            _isPreparingImage.value = false
+            _pendingImagePath.value = null
             _streamingReply.value = null
             _isGenerating.value = false
             _aiError.value = null

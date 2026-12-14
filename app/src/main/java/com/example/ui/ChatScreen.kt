@@ -68,7 +68,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -108,33 +107,37 @@ fun ChatScreen(
     streamingReply: String?,
     isGenerating: Boolean,
     aiError: String?,
-    onSendMessage: (String, Uri?) -> Unit,
+    pendingImagePath: String?,
+    isPreparingImage: Boolean,
+    onSelectImage: (Uri) -> Unit,
+    onClearPendingImage: () -> Unit,
+    onSendMessage: (String) -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onCopyText: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
-    var pendingImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pendingImageUri = uri
+            onSelectImage(uri)
         }
     }
 
-    val pendingPreviewBitmap by produceState<Bitmap?>(initialValue = null, key1 = pendingImageUri) {
-        value = pendingImageUri?.let { uri ->
-            ChatImageStore.loadPreviewBitmap(context, uri)
+    val pendingPreviewBitmap by produceState<Bitmap?>(initialValue = null, key1 = pendingImagePath) {
+        value = pendingImagePath?.let { path ->
+            ChatImageStore.loadBitmapFromPath(path = path, maxDimensionPx = 480)
         }
     }
 
-    val canSend = (inputText.isNotBlank() || pendingImageUri != null) && !isGenerating
+    val canSend = (inputText.isNotBlank() || pendingImagePath != null) &&
+        !isGenerating &&
+        !isPreparingImage
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
 
     // Animate smoothly only when discrete message items are added
@@ -302,7 +305,7 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
 
-                    AnimatedVisibility(visible = pendingImageUri != null) {
+                    AnimatedVisibility(visible = isPreparingImage || pendingImagePath != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(14.dp),
@@ -332,7 +335,7 @@ fun ChatScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val previewBmp = pendingPreviewBitmap
-                                    if (previewBmp != null) {
+                                    if (previewBmp != null && !isPreparingImage) {
                                         Image(
                                             bitmap = previewBmp.asImageBitmap(),
                                             contentDescription = stringResource(id = R.string.attached_image_desc),
@@ -365,7 +368,7 @@ fun ChatScreen(
                                 }
 
                                 IconButton(
-                                    onClick = { pendingImageUri = null },
+                                    onClick = onClearPendingImage,
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("remove_selected_image_button")
@@ -393,7 +396,7 @@ fun ChatScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            enabled = !isGenerating,
+                            enabled = !isGenerating && !isPreparingImage,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("attach_image_button")
@@ -401,7 +404,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Rounded.AddPhotoAlternate,
                                 contentDescription = stringResource(id = R.string.attach_photo_desc),
-                                tint = if (!isGenerating) {
+                                tint = if (!isGenerating && !isPreparingImage) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
@@ -435,10 +438,8 @@ fun ChatScreen(
                                 onSend = {
                                     if (canSend) {
                                         val textToSend = inputText
-                                        val imageToSend = pendingImageUri
                                         inputText = ""
-                                        pendingImageUri = null
-                                        onSendMessage(textToSend, imageToSend)
+                                        onSendMessage(textToSend)
                                     }
                                 }
                             ),
@@ -451,10 +452,8 @@ fun ChatScreen(
                             onClick = {
                                 if (canSend) {
                                     val textToSend = inputText
-                                    val imageToSend = pendingImageUri
                                     inputText = ""
-                                    pendingImageUri = null
-                                    onSendMessage(textToSend, imageToSend)
+                                    onSendMessage(textToSend)
                                 }
                             },
                             enabled = canSend,
