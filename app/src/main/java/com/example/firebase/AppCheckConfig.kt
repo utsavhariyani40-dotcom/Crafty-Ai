@@ -2,6 +2,8 @@ package com.example.firebase
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import com.example.BuildConfig
 import com.example.R
@@ -13,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
+import java.security.MessageDigest
 
 private const val TAG = "AppCheckInit"
 
@@ -24,6 +27,25 @@ private const val APP_CHECK_FETCH_TIMEOUT_MS = 25_000L
 
 @Volatile
 private var lastAppCheckErrorDetail: String? = null
+
+private fun getApkSha1Prefix(context: Context): String {
+    return try {
+        val pm = context.packageManager
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return "unknown"
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.take(4).joinToString("") { "%02X".format(it) }
+    } catch (_: Exception) {
+        "unknown"
+    }
+}
 
 private fun resolveRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
@@ -119,11 +141,12 @@ suspend fun ensureAppCheckTokenReady() {
     } catch (e: Exception) {
         Log.e(TAG, "App Check token fetch failed", e)
         val rawDetail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "unknown error"
+        val certTag = getApkSha1Prefix(app.applicationContext)
         val isBackoffError = rawDetail.contains("Too many attempts", ignoreCase = true)
         val surfacedMessage = if (isBackoffError && !lastAppCheckErrorDetail.isNullOrBlank()) {
             lastAppCheckErrorDetail!!
         } else {
-            "App Check error (${e.javaClass.simpleName}): $rawDetail".also {
+            "App Check error (${e.javaClass.simpleName}) [$certTag]: $rawDetail".also {
                 lastAppCheckErrorDetail = it
             }
         }
