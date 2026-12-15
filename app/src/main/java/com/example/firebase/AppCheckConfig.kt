@@ -20,7 +20,10 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
-private const val APP_CHECK_FETCH_TIMEOUT_MS = 20_000L
+private const val APP_CHECK_FETCH_TIMEOUT_MS = 25_000L
+
+@Volatile
+private var lastAppCheckErrorDetail: String? = null
 
 private fun resolveRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
@@ -106,19 +109,24 @@ suspend fun ensureAppCheckTokenReady() {
         if (token.token.isBlank()) {
             throw IllegalStateException("App Check returned an empty token.")
         }
+        lastAppCheckErrorDetail = null
     } catch (e: TimeoutCancellationException) {
-        throw IllegalStateException(
-            "App Check verification timed out. Check your internet connection and tap Retry.",
-            e
-        )
+        val msg = "App Check verification timed out. Check your internet connection and tap Retry."
+        lastAppCheckErrorDetail = msg
+        throw IllegalStateException(msg, e)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Log.e(TAG, "App Check token fetch failed", e)
-        val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "unknown error"
-        throw IllegalStateException(
-            "App Check error (${e.javaClass.simpleName}): $detail",
-            e
-        )
+        val rawDetail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "unknown error"
+        val isBackoffError = rawDetail.contains("Too many attempts", ignoreCase = true)
+        val surfacedMessage = if (isBackoffError && !lastAppCheckErrorDetail.isNullOrBlank()) {
+            lastAppCheckErrorDetail!!
+        } else {
+            "App Check error (${e.javaClass.simpleName}): $rawDetail".also {
+                lastAppCheckErrorDetail = it
+            }
+        }
+        throw IllegalStateException(surfacedMessage, e)
     }
 }

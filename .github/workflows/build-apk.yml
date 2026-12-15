@@ -51,30 +51,65 @@ jobs:
           fi
           grep -E '"project_id"|"mobilesdk_app_id"|"package_name"' app/google-services.json || true
 
-      - name: Prepare signing keystore matching google-services.json
+      - name: Restore cached release signing keystore
+        uses: actions/cache@v4
+        with:
+          path: my-upload-key.jks
+          key: hariyani-utsav-signing-keystore-v1
+
+      - name: Prepare signing keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          rm -f my-upload-key.jks debug.keystore
-          if [ -s debug.keystore.base64 ]; then
-            echo "Using repository debug.keystore.base64 so APK SHA-1 matches google-services.json."
-            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
-          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Using DEBUG_KEYSTORE_BASE64 secret."
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            rm -f my-upload-key.jks
+            keytool -importkeystore -noprompt \
+              -srckeystore debug.keystore \
+              -srcstorepass android \
+              -srcalias androiddebugkey \
+              -srckeypass android \
+              -destkeystore my-upload-key.jks \
+              -deststorepass android \
+              -destalias upload \
+              -destkeypass android
+          elif [ -s debug.keystore.base64 ]; then
+            echo "Using repository debug.keystore.base64."
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            rm -f my-upload-key.jks
+            keytool -importkeystore -noprompt \
+              -srckeystore debug.keystore \
+              -srcstorepass android \
+              -srcalias androiddebugkey \
+              -srckeypass android \
+              -destkeystore my-upload-key.jks \
+              -deststorepass android \
+              -destalias upload \
+              -destkeypass android
+          elif [ ! -s my-upload-key.jks ]; then
+            echo "::warning::Generating persistent CI signing keystore (cached across builds)."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            keytool -importkeystore -noprompt \
+              -srckeystore debug.keystore \
+              -srcstorepass android \
+              -srcalias androiddebugkey \
+              -srckeypass android \
+              -destkeystore my-upload-key.jks \
+              -deststorepass android \
+              -destalias upload \
+              -destkeypass android
           else
-            echo "::error::debug.keystore.base64 is missing and DEBUG_KEYSTORE_BASE64 secret is not set."
-            exit 1
+            echo "Reusing cached my-upload-key.jks for consistent APK SHA-1."
           fi
-          keytool -importkeystore -noprompt \
-            -srckeystore debug.keystore \
-            -srcstorepass android \
-            -srcalias androiddebugkey \
-            -srckeypass android \
-            -destkeystore my-upload-key.jks \
-            -deststorepass android \
-            -destalias upload \
-            -destkeypass android
           keytool -list -v -keystore my-upload-key.jks -storepass android -alias upload | grep -E "SHA1:|SHA256:" || true
 
       - name: Build Hariyani Utsav Release APK
