@@ -225,14 +225,16 @@ class CraftyRepository(
             val docRef = db.collection("users").document(uid)
                 .collection("chat_messages").document()
             docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "role" to role.name,
-                "text" to cleanText,
-                "source" to source.name,
-                "matchedQuestion" to cleanMatched,
-                "createdAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null } as Map<String, Any>
+            val payload = buildMap<String, Any> {
+                put("userId", uid)
+                put("role", role.name)
+                put("text", cleanText)
+                put("source", source.name)
+                if (cleanMatched != null) {
+                    put("matchedQuestion", cleanMatched)
+                }
+                put("createdAt", FieldValue.serverTimestamp())
+            }
             docRef.set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {

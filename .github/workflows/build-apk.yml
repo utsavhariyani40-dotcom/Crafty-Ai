@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: my-upload-key.jks
-          key: hariyani-utsav-signing-keystore-v1
+          key: hariyani-utsav-signing-keystore-v2
 
       - name: Prepare signing keystore
         env:
@@ -87,29 +87,39 @@ jobs:
               -deststorepass android \
               -destalias upload \
               -destkeypass android
-          elif [ ! -s my-upload-key.jks ]; then
-            echo "::warning::Generating persistent CI signing keystore (cached across builds)."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            keytool -importkeystore -noprompt \
-              -srckeystore debug.keystore \
-              -srcstorepass android \
-              -srcalias androiddebugkey \
-              -srckeypass android \
-              -destkeystore my-upload-key.jks \
-              -deststorepass android \
-              -destalias upload \
-              -destkeypass android
           else
-            echo "Reusing cached my-upload-key.jks for consistent APK SHA-1."
+            if [ -s my-upload-key.jks ]; then
+              if keytool -list -keystore my-upload-key.jks -storepass android -alias upload >/dev/null 2>&1; then
+                echo "Reusing verified cached my-upload-key.jks."
+              else
+                echo "::warning::Cached my-upload-key.jks was invalid; regenerating."
+                rm -f my-upload-key.jks
+              fi
+            fi
+            if [ ! -s my-upload-key.jks ]; then
+              echo "::warning::Generating persistent CI signing keystore (cached across builds)."
+              rm -f debug.keystore
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              keytool -importkeystore -noprompt \
+                -srckeystore debug.keystore \
+                -srcstorepass android \
+                -srcalias androiddebugkey \
+                -srckeypass android \
+                -destkeystore my-upload-key.jks \
+                -deststorepass android \
+                -destalias upload \
+                -destkeypass android
+            fi
           fi
+          keytool -list -keystore my-upload-key.jks -storepass android -alias upload >/dev/null
           keytool -list -v -keystore my-upload-key.jks -storepass android -alias upload | grep -E "SHA1:|SHA256:" || true
 
       - name: Build Hariyani Utsav Release APK
@@ -118,11 +128,13 @@ jobs:
           STORE_PASSWORD: android
           KEY_PASSWORD: android
         run: |
+          GRADLE_ARGS=":app:assembleRelease --no-daemon --no-configuration-cache --stacktrace"
+          JVM_ARG='-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'
           if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleRelease --no-daemon
+            ./gradlew $GRADLE_ARGS "$JVM_ARG"
           else
-            gradle :app:assembleRelease --no-daemon
+            gradle $GRADLE_ARGS "$JVM_ARG"
           fi
 
       - name: Upload APK artifact
