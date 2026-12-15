@@ -4,36 +4,33 @@ import android.util.Log
 import com.example.data.ChatMessage
 import com.example.data.CustomRule
 import com.example.data.MessageRole
-import com.example.data.RuleMatchMode
-import com.example.firebase.ensureAppCheckTokenReady
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.UnknownException
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.ConnectException
+import java.net.HttpURLConnection
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.net.URL
 import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
 
 private const val TAG = "CraftyAiEngine"
+private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val CONNECT_TIMEOUT_MS = 15_000
+private const val READ_TIMEOUT_MS = 35_000
 private const val STREAM_EMIT_INTERVAL_MS = 50L
 
 const val BUILTIN_CREATOR_AUTHOR = "__builtin__"
@@ -44,24 +41,11 @@ val BUILTIN_CREATOR_RULE = CustomRule(
     authorUid = BUILTIN_CREATOR_AUTHOR,
     question = "Who is Admin, AI Producer, Maker, Finder, or Leader?",
     answer = BUILTIN_CREATOR_ANSWER,
-    matchMode = RuleMatchMode.SMART.name,
+    matchMode = com.example.data.RuleMatchMode.SMART.name,
     enabled = true
 )
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
-
+private val TRANSIENT_HTTP_STATUS_CODES = setOf(404, 429, 500, 502, 503, 504)
 private val PUNCTUATION_STRIP_REGEX = Regex("[?!.,।\"'`~:;]+")
 private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -83,47 +67,14 @@ private val QUESTION_TOKENS = setOf(
     "કૌન", "કોણ", "કોને", "નામ"
 )
 
-class CraftyAiEngine {
+class GeminiApiException(
+    val statusCode: Int,
+    override val message: String
+) : Exception(message)
 
-    private var cachedSignature: String? = null
-    private var cachedPrimary: GenerativeModel? = null
-    private var cachedFallback: GenerativeModel? = null
-
-    private fun createModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemInstructionText: String
-    ): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = content {
-                text(systemInstructionText)
-            }
-        )
-
-    private fun resolveModels(rules: List<CustomRule>): Pair<GenerativeModel, GenerativeModel> {
-        val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
-        val signature = activeRules.joinToString("|") {
-            "${it.id}:${it.question}:${it.answer}:${it.matchMode}"
-        }
-        val currentPrimary = cachedPrimary
-        val currentFallback = cachedFallback
-        if (cachedSignature == signature && currentPrimary != null && currentFallback != null) {
-            return currentPrimary to currentFallback
-        }
-        val systemPrompt = buildSystemInstruction(activeRules)
-        val primary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemPrompt)
-        val fallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemPrompt)
-        cachedSignature = signature
-        cachedPrimary = primary
-        cachedFallback = fallback
-        return primary to fallback
-    }
+class CraftyAiEngine(
+    private val apiKeyStore: GeminiApiKeyStore
+) {
 
     fun matchLocalRule(userInput: String, rules: List<CustomRule>): CustomRule? {
         val normalizedInput = normalizeForMatch(userInput)
@@ -136,14 +87,14 @@ class CraftyAiEngine {
         // 1. Exact normalized match (EXACT and SMART admin rules) for instant zero-latency reply
         val exactMatch = enabledUserRules.firstOrNull { rule ->
             val mode = rule.parsedMatchMode()
-            (mode == RuleMatchMode.EXACT || mode == RuleMatchMode.SMART) &&
+            (mode == com.example.data.RuleMatchMode.EXACT || mode == com.example.data.RuleMatchMode.SMART) &&
                 normalizeForMatch(rule.question) == normalizedInput
         }
         if (exactMatch != null) return exactMatch
 
         // 2. CONTAINS keyword match (prefer longest trigger phrase)
         val containsMatch = enabledUserRules
-            .filter { it.parsedMatchMode() == RuleMatchMode.CONTAINS }
+            .filter { it.parsedMatchMode() == com.example.data.RuleMatchMode.CONTAINS }
             .mapNotNull { rule ->
                 val normQ = normalizeForMatch(rule.question)
                 if (normQ.isNotEmpty() && normalizedInput.contains(normQ)) {
@@ -181,7 +132,6 @@ class CraftyAiEngine {
         if (hasSelfSubject) {
             return true
         }
-        // Short direct queries like "who is producer", "maker kon chhe", "finder", "leader kon"
         if (tokens.size <= 5 && hasQuestionWord) {
             return true
         }
@@ -206,77 +156,239 @@ class CraftyAiEngine {
         rules: List<CustomRule>,
         onChunk: (String) -> Unit
     ): String {
-        val firebaseReady = try {
-            FirebaseApp.getInstance()
-            true
-        } catch (_: IllegalStateException) {
-            false
-        }
-        if (!firebaseReady) {
-            throw IllegalStateException(
-                "Firebase is not configured in this APK build (missing google-services.json). " +
-                    "Rebuild with GOOGLE_SERVICES_JSON set in GitHub Secrets."
+        val apiKey = apiKeyStore.resolveEffectiveKey()
+            ?: throw IllegalStateException(
+                "Gemini API key is not set. Open Admin Panel to add your Gemini API key, or set GEMINI_API_KEY in GitHub / AI Studio Secrets."
             )
-        }
-        ensureAppCheckTokenReady()
-        val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
-        val (primary, fallback) = resolveModels(activeRules)
-        val chatHistory = buildHistory(historyMessages)
-        val groundedPrompt = buildTurnPrompt(userPrompt, activeRules)
-        val turnContent = content("user") { text(groundedPrompt) }
 
-        return runWithFallback(primary, fallback) { model ->
-            val responseFlow = if (chatHistory.isEmpty()) {
-                model.generateContentStream(turnContent)
-            } else {
-                model.startChat(history = chatHistory).sendMessageStream(turnContent)
+        val activeRules = rules.filter { it.enabled && it.authorUid != BUILTIN_CREATOR_AUTHOR }
+        val systemInstructionText = buildSystemInstruction(activeRules)
+        val contents = buildContentsPayload(historyMessages, buildTurnPrompt(userPrompt, activeRules))
+
+        return runWithFallback(
+            primaryAttempt = {
+                streamModelRequest(
+                    apiKey = apiKey,
+                    modelName = PRIMARY_MODEL,
+                    thinkingLevel = "LOW",
+                    systemInstructionText = systemInstructionText,
+                    contents = contents,
+                    onChunk = onChunk
+                )
+            },
+            fallbackAttempt = {
+                streamModelRequest(
+                    apiKey = apiKey,
+                    modelName = FALLBACK_MODEL,
+                    thinkingLevel = "MINIMAL",
+                    systemInstructionText = systemInstructionText,
+                    contents = contents,
+                    onChunk = onChunk
+                )
             }
+        )
+    }
+
+    private suspend fun streamModelRequest(
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        systemInstructionText: String,
+        contents: JSONArray,
+        onChunk: (String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val endpoint = "$GEMINI_BASE_URL/$modelName:streamGenerateContent?alt=sse"
+        val requestBody = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", systemInstructionText))
+                )
+            )
+            put("contents", contents)
+            put(
+                "generationConfig",
+                JSONObject().put(
+                    "thinkingConfig",
+                    JSONObject().put("thinkingLevel", thinkingLevel)
+                )
+            )
+        }.toString()
+
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+
+        try {
+            conn.outputStream.use { out ->
+                out.write(requestBody.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+
+            val statusCode = conn.responseCode
+            if (statusCode !in 200..299) {
+                val rawError = conn.errorStream?.use { stream ->
+                    stream.bufferedReader(StandardCharsets.UTF_8).readText()
+                }.orEmpty()
+                val parsedMessage = extractApiErrorMessage(rawError, statusCode)
+                throw GeminiApiException(statusCode, parsedMessage)
+            }
+
             val accumulated = StringBuilder()
             var lastEmitMs = 0L
-            responseFlow.collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    val now = System.currentTimeMillis()
-                    if (lastEmitMs == 0L || now - lastEmitMs >= STREAM_EMIT_INTERVAL_MS) {
-                        lastEmitMs = now
-                        onChunk(accumulated.toString())
+            val eventData = StringBuilder()
+
+            BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) {
+                        if (eventData.isNotEmpty()) {
+                            val payload = eventData.toString().trim()
+                            eventData.setLength(0)
+                            val chunkText = extractSseChunkText(payload)
+                            if (!chunkText.isNullOrEmpty()) {
+                                accumulated.append(chunkText)
+                                val now = System.currentTimeMillis()
+                                if (lastEmitMs == 0L || now - lastEmitMs >= STREAM_EMIT_INTERVAL_MS) {
+                                    lastEmitMs = now
+                                    withContext(Dispatchers.Main) {
+                                        onChunk(accumulated.toString())
+                                    }
+                                }
+                            }
+                        }
+                    } else if (line.startsWith("data:")) {
+                        val slice = line.removePrefix("data:").trimStart()
+                        if (slice == "[DONE]") {
+                            eventData.setLength(0)
+                            break
+                        }
+                        if (eventData.isNotEmpty()) eventData.append('\n')
+                        eventData.append(slice)
                     }
                 }
             }
+
+            if (eventData.isNotEmpty()) {
+                val chunkText = extractSseChunkText(eventData.toString().trim())
+                if (!chunkText.isNullOrEmpty()) {
+                    accumulated.append(chunkText)
+                }
+            }
+
             val finalOutput = accumulated.toString()
             if (finalOutput.isNotEmpty()) {
-                onChunk(finalOutput)
+                withContext(Dispatchers.Main) {
+                    onChunk(finalOutput)
+                }
             }
             finalOutput
+        } finally {
+            conn.disconnect()
         }
     }
 
-    private fun buildHistory(messages: List<ChatMessage>): List<Content> {
-        val filtered = messages
+    private fun extractSseChunkText(jsonPayload: String): String? {
+        if (jsonPayload.isBlank() || jsonPayload == "[DONE]") return null
+        val root = try {
+            JSONObject(jsonPayload)
+        } catch (_: Exception) {
+            return null
+        }
+
+        val errorObj = root.optJSONObject("error")
+        if (errorObj != null) {
+            val code = errorObj.optInt("code", 500)
+            val msg = errorObj.optString("message").ifBlank { "Gemini API error ($code)" }
+            throw GeminiApiException(code, msg)
+        }
+
+        val candidates = root.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+        val first = candidates.optJSONObject(0) ?: return null
+        val contentObj = first.optJSONObject("content") ?: return null
+        val parts = contentObj.optJSONArray("parts") ?: return null
+
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val text = part.optString("text", "")
+            if (text.isNotEmpty()) {
+                sb.append(text)
+            }
+        }
+        return sb.toString().takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractApiErrorMessage(rawBody: String, statusCode: Int): String {
+        val parsed = try {
+            JSONObject(rawBody).optJSONObject("error")?.optString("message")
+        } catch (_: Exception) {
+            null
+        }
+        if (!parsed.isNullOrBlank()) {
+            return when (statusCode) {
+                400, 401, 403 -> "Invalid Gemini API key or access denied ($statusCode): $parsed"
+                429 -> "Gemini API rate limit reached (429). Wait a moment and tap Retry."
+                else -> "Gemini API error ($statusCode): $parsed"
+            }
+        }
+        return when (statusCode) {
+            400, 401, 403 -> "Invalid Gemini API key ($statusCode). Check your key in Admin Panel."
+            429 -> "Gemini API rate limit reached (429). Wait a moment and tap Retry."
+            503, 504 -> "Gemini server is temporarily busy ($statusCode). Tap Retry."
+            else -> "Gemini API error ($statusCode)."
+        }
+    }
+
+    private fun buildContentsPayload(
+        historyMessages: List<ChatMessage>,
+        currentUserPrompt: String
+    ): JSONArray {
+        val filtered = historyMessages
             .takeLast(16)
             .filter { it.text.isNotBlank() }
 
-        val result = mutableListOf<Content>()
+        val turns = mutableListOf<Pair<String, String>>()
         var expectedRole = MessageRole.USER
         for (msg in filtered) {
             val role = msg.parsedRole()
-            if (role != expectedRole) {
-                continue
-            }
-            result += content(if (role == MessageRole.USER) "user" else "model") {
-                text(msg.text)
-            }
+            if (role != expectedRole) continue
+            val roleName = if (role == MessageRole.USER) "user" else "model"
+            turns += roleName to msg.text
             expectedRole = if (expectedRole == MessageRole.USER) MessageRole.MODEL else MessageRole.USER
         }
-        if (expectedRole == MessageRole.MODEL && result.isNotEmpty()) {
-            result.removeAt(result.lastIndex)
+        if (expectedRole == MessageRole.MODEL && turns.isNotEmpty()) {
+            turns.removeAt(turns.lastIndex)
         }
-        return result
+        turns += "user" to currentUserPrompt
+
+        return JSONArray().apply {
+            for ((roleName, textValue) in turns) {
+                put(
+                    JSONObject().apply {
+                        put("role", roleName)
+                        put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", textValue))
+                        )
+                    }
+                )
+            }
+        }
     }
 
     private fun buildTurnPrompt(userPrompt: String, activeRules: List<CustomRule>): String {
-        val smartRules = activeRules.filter { it.parsedMatchMode() == RuleMatchMode.SMART }
+        val smartRules = activeRules.filter { it.parsedMatchMode() == com.example.data.RuleMatchMode.SMART }
         val rulesBlock = buildString {
             if (smartRules.isNotEmpty()) {
                 smartRules.forEach { rule ->
@@ -305,7 +417,7 @@ class CraftyAiEngine {
         sb.appendLine("=== CRITICAL CUSTOM Q&A OVERRIDE POLICY ===")
         sb.appendLine("Check every incoming user message across ALL languages (English, Gujarati, Romanized Gujarati, Hindi, Hinglish) and paraphrased phrasings against the rules below BEFORE giving a generic answer.")
 
-        val smartRules = activeRules.filter { it.parsedMatchMode() == RuleMatchMode.SMART }
+        val smartRules = activeRules.filter { it.parsedMatchMode() == com.example.data.RuleMatchMode.SMART }
         smartRules.forEachIndexed { index, rule ->
             sb.appendLine("${index + 1}. Custom Question: \"${rule.question}\" => Exact Answer: \"${rule.answer}\"")
         }
@@ -333,67 +445,34 @@ class CraftyAiEngine {
         if (causes.any { it is SocketTimeoutException || it is TimeoutCancellationException }) {
             return "Response took too long. Tap Retry to try again."
         }
-        if (error is UnknownException) {
-            val deepest = causes.lastOrNull { it !== error } ?: error.cause
-            if (deepest != null) {
-                val name = deepest.javaClass.simpleName
-                val detail = deepest.localizedMessage?.takeIf {
-                    it.isNotBlank() && it != "Something unexpected happened."
-                }
-                return if (detail != null) {
-                    "AI error ($name): $detail"
-                } else {
-                    "AI error ($name). Please tap Retry."
-                }
-            }
-        }
         return error.localizedMessage?.takeIf { it.isNotBlank() } ?: "AI failed to respond."
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        if (e is UnknownException) {
-            val causes = generateSequence<Throwable>(e) { it.cause }.toList()
-            if (causes.any { it is UnknownHostException || it is ConnectException || it is NoRouteToHostException }) {
-                return false
-            }
-            val combinedMsg = causes.mapNotNull { it.message }.joinToString(" ").lowercase()
-            if ("app check" in combinedMsg || "recaptcha" in combinedMsg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMsg)) {
-                return false
-            }
-            return true
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is SocketTimeoutException) return true
+        if (e is GeminiApiException) {
+            return e.statusCode in TRANSIENT_HTTP_STATUS_CODES
         }
         return false
     }
 
     private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
+        primaryAttempt: suspend () -> T,
+        fallbackAttempt: suspend () -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { primaryAttempt() }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (!isTransientFailure(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Log.w(TAG, "Primary model hit transient error (${e.message}); falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { fallbackAttempt() }
     }
 }

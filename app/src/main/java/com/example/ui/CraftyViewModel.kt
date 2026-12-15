@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.BUILTIN_CREATOR_RULE
 import com.example.ai.CraftyAiEngine
+import com.example.ai.GeminiApiKeyStore
+import com.example.ai.GeminiKeyUiState
 import com.example.auth.AdminSecurityManager
 import com.example.data.AdminLockState
 import com.example.data.ChatMessage
@@ -36,6 +38,7 @@ class CraftyViewModel(
     private val globalRulesRepository: GlobalCustomRulesRepository,
     private val adminSecurityManager: AdminSecurityManager,
     private val aiEngine: CraftyAiEngine,
+    private val apiKeyStore: GeminiApiKeyStore,
     private val sessionId: String
 ) : ViewModel() {
 
@@ -99,6 +102,9 @@ class CraftyViewModel(
     private val _isSavingRule = MutableStateFlow(false)
     val isSavingRule: StateFlow<Boolean> = _isSavingRule.asStateFlow()
 
+    private val _geminiKeyState = MutableStateFlow(apiKeyStore.snapshotUiState())
+    val geminiKeyState: StateFlow<GeminiKeyUiState> = _geminiKeyState.asStateFlow()
+
     private var isSessionPasswordUnlocked = false
     private var lastFailedPrompt: String? = null
     private var generationJob: Job? = null
@@ -125,6 +131,35 @@ class CraftyViewModel(
 
     fun reportAdminStatus(message: String) {
         _statusMessage.value = message
+    }
+
+    fun saveGeminiApiKey(rawKey: String) {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            return
+        }
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            _statusMessage.value = "Enter a valid Gemini API key."
+            return
+        }
+        apiKeyStore.saveDeviceOverrideKey(trimmed)
+        _geminiKeyState.value = apiKeyStore.snapshotUiState()
+        _statusMessage.value = "Gemini API key saved on this device"
+    }
+
+    fun clearGeminiApiKey() {
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            _statusMessage.value = "Unlock Admin Mode with password first."
+            return
+        }
+        apiKeyStore.clearDeviceOverrideKey()
+        _geminiKeyState.value = apiKeyStore.snapshotUiState()
+        _statusMessage.value = if (_geminiKeyState.value.hasBuildSecretKey) {
+            "Cleared device override; using build secret key"
+        } else {
+            "Saved Gemini API key cleared"
+        }
     }
 
     fun setupAdminPassword(password: String, confirmPassword: String) {

@@ -127,7 +127,14 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: android
           KEY_PASSWORD: android
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+            echo "Configured GEMINI_API_KEY from GitHub Secrets."
+          else
+            echo "::notice::GEMINI_API_KEY GitHub Secret is not set; you can add it later in Admin Panel or Secrets."
+          fi
           GRADLE_ARGS=":app:assembleRelease --no-daemon --no-configuration-cache --stacktrace"
           JVM_ARG='-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'
           if [ -f gradle/wrapper/gradle-wrapper.jar ]; then

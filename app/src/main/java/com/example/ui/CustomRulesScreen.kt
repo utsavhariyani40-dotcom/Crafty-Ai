@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.BUILTIN_CREATOR_AUTHOR
 import com.example.ai.BUILTIN_CREATOR_RULE
+import com.example.ai.GeminiKeyUiState
 import com.example.data.AdminLockState
 import com.example.data.CustomRule
 import com.example.data.LOCAL_ADMIN_AUTHOR
@@ -87,6 +88,9 @@ fun CustomRulesScreen(
     isVerifyingAdmin: Boolean,
     adminAuthError: String?,
     isSavingRule: Boolean,
+    geminiKeyState: GeminiKeyUiState,
+    onSaveGeminiApiKey: (String) -> Unit,
+    onClearGeminiApiKey: () -> Unit,
     onUnlockWithPassword: (String) -> Unit,
     onSetupPassword: (String, String) -> Unit,
     onChangePassword: (current: String, newPass: String, confirm: String, onComplete: (Boolean) -> Unit) -> Unit,
@@ -221,6 +225,14 @@ fun CustomRulesScreen(
                                 onClearAdminError()
                                 showChangePasswordDialog = true
                             }
+                        )
+                    }
+
+                    item(key = "gemini_api_key_card") {
+                        GeminiApiKeyCard(
+                            keyState = geminiKeyState,
+                            onSaveKey = onSaveGeminiApiKey,
+                            onClearKey = onClearGeminiApiKey
                         )
                     }
 
@@ -716,6 +728,140 @@ private fun AdminUnlockedBanner(
                         contentDescription = "Lock admin mode",
                         tint = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeminiApiKeyCard(
+    keyState: GeminiKeyUiState,
+    onSaveKey: (String) -> Unit,
+    onClearKey: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var draftKey by rememberSaveable { mutableStateOf("") }
+    var keyVisible by remember { mutableStateOf(false) }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(
+            1.dp,
+            if (keyState.hasActiveKey) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            } else {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            }
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = if (keyState.hasActiveKey) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Gemini API Key",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when {
+                            keyState.hasDeviceOverride -> "Saved on this device (${keyState.maskedKey})"
+                            keyState.hasBuildSecretKey -> "Active from build secret (${keyState.maskedKey})"
+                            else -> "Not configured yet — paste your AIza… key below"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (keyState.hasActiveKey) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = draftKey,
+                onValueChange = { draftKey = it },
+                label = { Text("Paste Gemini API Key") },
+                placeholder = { Text("AIza…") },
+                singleLine = true,
+                visualTransformation = if (keyVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { keyVisible = !keyVisible }) {
+                        Icon(
+                            imageVector = if (keyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (keyVisible) "Hide API key" else "Show API key"
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (draftKey.isNotBlank()) {
+                            onSaveKey(draftKey)
+                            draftKey = ""
+                        }
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gemini_api_key_input")
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (keyState.hasDeviceOverride) {
+                    OutlinedButton(
+                        onClick = onClearKey,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("clear_gemini_api_key_button")
+                    ) {
+                        Text("Clear Saved")
+                    }
+                }
+                Button(
+                    onClick = {
+                        onSaveKey(draftKey)
+                        draftKey = ""
+                    },
+                    enabled = draftKey.trim().isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("save_gemini_api_key_button")
+                ) {
+                    Text("Save API Key")
                 }
             }
         }

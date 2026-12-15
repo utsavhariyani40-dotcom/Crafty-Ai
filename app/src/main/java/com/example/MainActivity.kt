@@ -39,6 +39,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.CraftyAiEngine
+import com.example.ai.GeminiApiKeyStore
 import com.example.auth.AdminSecurityManager
 import com.example.auth.AuthScreen
 import com.example.auth.CraftySession
@@ -46,7 +47,6 @@ import com.example.auth.SessionPreferences
 import com.example.data.GlobalCustomRulesRepository
 import com.example.data.local.CraftyLocalDatabase
 import com.example.data.local.LocalCraftyRepository
-import com.example.firebase.configureAppCheck
 import com.example.ui.CraftyApp
 import com.example.ui.CraftyViewModel
 import com.example.ui.CustomRulesScreen
@@ -63,9 +63,6 @@ private enum class AppScreenRoute {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure Firebase App Check with launch intent before any UI or Firebase operations.
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -121,6 +118,7 @@ fun AppContent() {
                     db = null,
                     auth = null
                 )
+                val apiKeyStore = GeminiApiKeyStore(app)
                 CraftyViewModel(
                     repository = LocalCraftyRepository(
                         dao = localDao,
@@ -128,7 +126,8 @@ fun AppContent() {
                     ),
                     globalRulesRepository = globalRulesRepo,
                     adminSecurityManager = adminSecurity,
-                    aiEngine = CraftyAiEngine(),
+                    aiEngine = CraftyAiEngine(apiKeyStore),
+                    apiKeyStore = apiKeyStore,
                     sessionId = guestSession.profileKey
                 )
             }
@@ -183,6 +182,7 @@ private fun AdminPanelScreen(
     val adminAuthError by viewModel.adminAuthError.collectAsStateWithLifecycle()
     val isSavingRule by viewModel.isSavingRule.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val geminiKeyState by viewModel.geminiKeyState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -231,6 +231,9 @@ private fun AdminPanelScreen(
             isVerifyingAdmin = isVerifyingAdmin,
             adminAuthError = adminAuthError,
             isSavingRule = isSavingRule,
+            geminiKeyState = geminiKeyState,
+            onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
+            onClearGeminiApiKey = viewModel::clearGeminiApiKey,
             onUnlockWithPassword = viewModel::unlockAdmin,
             onSetupPassword = viewModel::setupAdminPassword,
             onChangePassword = viewModel::changeAdminPassword,
